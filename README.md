@@ -4,7 +4,7 @@ The archive manager you'll never pay for. You're on a 40-day free trial. It's da
 
 ![The trial popup: your 40-day free trial, day 11,574](docs/popup.png)
 
-**[Download BloodRawr for Windows](https://github.com/Ennyw/bloodrawr/releases/latest)** (752 KB zipped). Unzip it and run
+**[Download BloodRawr for Windows](https://github.com/Ennyw/bloodrawr/raw/main/download/BloodRawr.zip)** (752 KB zipped). Unzip it and run
 it. It isn't signed, so Windows may say it "protected your PC": choose **More info**, then **Run anyway**.
 
 One 1.4 MB `.exe` for 64-bit Windows, written in [Blood](https://github.com/anomalyco/blood) with a native window

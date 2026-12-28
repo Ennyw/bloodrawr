@@ -1,3 +1,4 @@
 *.exe
 *.zip
 .blood/
+!download/BloodRawr.zip
