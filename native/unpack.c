@@ -137,6 +137,8 @@ static void read_note(const pc *p) {
     if (!ReadFile(h, note, sizeof note, &note_n, NULL)) note_n = 0;
     CloseHandle(h);
 }
+static int runs(const pc *p) { (void)p; return 0; }
+static void let_run(FILE *f) { (void)f; }
 static void write_note(const pc *p) {
     DWORD done;
     HANDLE h = note_n ? open_note(p, 1) : INVALID_HANDLE_VALUE;
@@ -160,6 +162,9 @@ static void drop_file(const pc *p) { unlink(p); }
 static void drop_empty_dir(const pc *p) { rmdir(p); }
 static void read_note(const pc *p) { (void)p; }
 static void write_note(const pc *p) { (void)p; }
+// Whether a file is a program, to anyone at all. Windows goes by the name instead.
+static int runs(const pc *p) { struct stat s; return !stat(p, &s) && (s.st_mode & 0111); }
+static void let_run(FILE *f) { struct stat s; if (!fstat(fileno(f), &s)) (void)fchmod(fileno(f), (s.st_mode & 0777) | ((s.st_mode & 0444) >> 2)); }
 #endif
 
 // One thing in a folder. `link` is a shortcut the disk itself follows, which could lead anywhere.
@@ -468,6 +473,7 @@ static int unpack(struct archive *a, struct archive_entry *e, const char *name, 
             while (ok && !job.stop && (n = fread(block, 1, sizeof block, source)) > 0)
                 if (fwrite(block, 1, n, f) != n) { blame("no space", NULL); ok = 0; }
         } else ok = pour(a, f, name, all);
+        if (ok && archive_entry_perm(e) & 0111) let_run(f);
         if (fclose(f) && ok) { blame("no space", NULL); ok = 0; }
         // Half a file is worse than none.
         if (!ok || job.stop) drop_file(out);
@@ -570,7 +576,9 @@ static int make_plan(void) {
         size_t n = strcspn(at, "\n");
         int more = at[n] != 0;
         at[n] = 0;
+#ifdef _WIN32
         for (char *p = at; *p; p++) if (*p == '\\') *p = '/';
+#endif
         if (*at) {
             int64_t size, when;
             int dir;
@@ -603,12 +611,13 @@ static int pack_one(struct archive *a, struct archive_entry *e, const char *path
     if (!w || !look(w, &size, &when, &dir)) { free(w); blame("read", name); return 0; }
     int folder = len && name[len - 1] == '/';
     FILE *f = folder ? NULL : open_file(w);
+    int program = !folder && runs(w);
     free(w);
     if (!f && !folder) { blame("read", name); return 0; }
     archive_entry_clear(e);
     archive_entry_set_pathname_utf8(e, name);
     archive_entry_set_filetype(e, folder ? AE_IFDIR : AE_IFREG);
-    archive_entry_set_perm(e, folder ? 0755 : 0644);
+    archive_entry_set_perm(e, folder || program ? 0755 : 0644);
     archive_entry_set_size(e, folder ? 0 : size);
     archive_entry_set_mtime(e, when, 0);
     if (archive_write_header(a, e) < ARCHIVE_WARN) { blame(archive_error_string(a), name); ok = 0; }

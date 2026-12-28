@@ -107,6 +107,10 @@ void blood_rawr_alert(const uint8_t *text, size_t len) {
     MessageBoxW(NULL, wide, L"BloodRawr", MB_OK | MB_ICONINFORMATION);
 }
 
+// Blood has both of these on Windows already.
+void blood_rawr_choose(const uint8_t *dir, size_t len) { (void)dir; (void)len; }
+void blood_rawr_show(const uint8_t *path, size_t len) { (void)path; (void)len; }
+
 // Which drive letters exist, as bits: A is 1, B is 2, C is 4.
 uint32_t blood_rawr_drives(void) { return GetLogicalDrives(); }
 

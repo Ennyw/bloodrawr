@@ -105,6 +105,9 @@ pub fn when_text(t: i64) -> str {
 }
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
+/// Who to blame.
+pub fn boss() -> str { if std.os.windows() { "Windows" } else { "Linux" } }
+
 /// Turns the engine's complaint into something worth reading. After a new line comes the file it's about.
 pub fn why(err: str) -> str {
     let cut = err.find("\n") ?? err.len()
@@ -113,9 +116,9 @@ pub fn why(err: str) -> str {
     if low.contains("encrypt") || low.contains("passphrase") || low.contains("password") || low.contains("crypto") {
         return "It's got a password. I don't do passwords."
     }
-    if low == "read" { return "Windows won't let me read $who, so nothing was zipped." }
-    if low == "write" { return if who == "" { "Windows won't let me save it there." } else { "Windows won't let me write $who." } }
-    if low == "mkdir" { return "Windows won't let me make a folder there." }
+    if low == "read" { return "${boss()} won't let me read $who, so nothing was zipped." }
+    if low == "write" { return if who == "" { "${boss()} won't let me save it there." } else { "${boss()} won't let me write $who." } }
+    if low == "mkdir" { return "${boss()} won't let me make a folder there." }
     if low == "empty" { return "There's nothing in there. I'm good, not magic." }
     if low == "gone" { return "That file's gone, or its first part is. Awkward." }
     if low.contains("no space") { return "Your disk is full. Not my fault." }
@@ -207,7 +210,7 @@ pub fn take_items(n: u64) -> Vec<Item> needs { Native } {
     parse_list(room)
 }
 
-/// What is in a folder on disk, or `None` when Windows won't say.
+/// What is in a folder on disk, or `None` when the system won't say.
 pub fn look_in(dir: str) -> Option<Vec<Item>> needs { Native } {
     let n = Native.folder(std.bytes.of_str(dir), size_of(dir))
     if n == std.u64.MAX { .None } else { .Some(take_items(n)) }

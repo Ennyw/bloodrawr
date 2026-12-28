@@ -167,6 +167,6 @@ test "damage and rubbish are caught, and leave nothing behind" {
         assert s.trouble && !std.sys.Fs.exists("$home/bad")?
         more = pack(mut s, ["$home/gone.txt"])
         run(mut s, more)
-        assert s.trouble && s.status == "Windows won't let me read gone.txt, so nothing was zipped." && !std.sys.Fs.exists("$home/gone.txt.zip")?
+        assert s.trouble && s.status == "${boss()} won't let me read gone.txt, so nothing was zipped." && !std.sys.Fs.exists("$home/gone.txt.zip")?
     }
 }

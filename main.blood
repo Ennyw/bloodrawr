@@ -134,7 +134,7 @@ pub fn refresh(mut s: App) needs { Native } {
                 if e.name.starts_with(".") { continue }
                 rows.push(Row { name: e.name.clone(), path: join(s.dir, e.name), size: if e.dir { 0 } else { e.size }, dir: e.dir, when: e.when, kind: kind_of(e.name, e.dir) })
             }
-        } else { complain(mut s, "Windows won't let me look in there.") }
+        } else { complain(mut s, "${boss()} won't let me look in there.") }
     }
     s.all = rows
     arrange(mut s)
@@ -249,7 +249,7 @@ priv fn begin(mut s: App, going: bool, move job: Job, text: str) -> bool needs {
     s.made = ""
     s.stopping = false
     s.done = 0.0
-    if !going { complain(mut s, "Windows is having a moment. Try again."); return false }
+    if !going { complain(mut s, "${boss()} is having a moment. Try again."); return false }
     say(mut s, text)
     s.job = move job
     let _ = Native.state(90)
@@ -417,6 +417,11 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             if busy(s) { return false }
             if s.open.is_some() { complain(mut s, "Go up out of this archive first, then add things."); return false }
             let paths = chosen(s)
+            if paths.is_empty() && !std.os.windows() {
+                // The answer comes back as `.Dropped`.
+                Native.choose(std.bytes.of_str(s.dir), size_of(s.dir))
+                return false
+            }
             if paths.is_empty() {
                 let got = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose files to squash"), allows_multiple: true }) ?? .None
                 if got is .Some(g) { paths = g }
@@ -436,7 +441,7 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Up => go_up(mut s)
         .Refresh => if !busy(s) { refresh(mut s) }
         .Theme => { s.dark = !s.dark; let _ = Native.light(if s.dark { 0 } else { 1 }) }
-        .Show => if s.made != "" { let _ = try { ui.desktop.reveal_file(s.made)? } }
+        .Show => if s.made != "" && !std.os.windows() { Native.show(std.bytes.of_str(s.made), size_of(s.made)) } else if s.made != "" { let _ = try { ui.desktop.reveal_file(s.made)? } }
         .Pick { row, ctrl, shift } => { hush(mut s); pick(mut s, row, ctrl, shift) }
         .OpenRow { row } => return open_row(mut s, row)
         .OpenPicked => return open_row(mut s, s.cursor)
@@ -461,7 +466,14 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Slide { permille, page } => { s.sliding = true; s.top = std.num.min(lowest(s, page) * permille / 1000, lowest(s, page)) }
         .Sort { by } => { if s.by == by { s.down = !s.down } else { s.by = by; s.down = false }; arrange(mut s) }
         .Find { text } => { hush(mut s); s.find = text; s.top = 0; s.cursor = 0; arrange(mut s) }
-        .Dropped => { if s.sheet is .Info { s.sheet = .None }; return receive(mut s, take_drop()) }
+        .Dropped => { if s.sheet is .Info { s.sheet = .None }; 
+            let got = take_drop()
+            if got.is_empty() { return false }
+            if got[0] == "!" { complain(mut s, "No file picker here. Pick something in the list, then Add."); return false }
+            if got[0] != "+" { return receive(mut s, got) }
+            if busy(s) || got.len() < 2 { return false }
+            return pack(mut s, [got[i].clone() for i in 1..got.len()])
+        }
         .Step => return step(mut s)
         .Stop => if busy(s) { Native.stop(); s.stopping = true; say(mut s, "Stopping...") }
         .Later => s.sheet = .None
@@ -472,7 +484,8 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
     false
 }
 
-/// The C side: the engine in `native/unpack.c`, and what Blood's window can't do yet in `native/win.c`.
+/// The C side: the engine in `native/unpack.c`, and what Blood's window can't do yet in
+/// `native/win.c` and `native/linux.c`.
 pub extern service Native {
     fn start(@ptr text: [u8], len: std.ffi.CSize) = "blood_rawr_start";
     fn take(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_take_drop";
@@ -490,6 +503,8 @@ pub extern service Native {
     fn look(@ptr path: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_look";
     fn downloads(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_downloads";
     fn light(want: u32) -> u32 = "blood_rawr_light";
+    fn choose(@ptr dir: [u8], n: std.ffi.CSize) = "blood_rawr_choose";
+    fn show(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_show";
     fn drives() -> u32 = "blood_rawr_drives";
     fn zone(unix_seconds: i64) -> i64 = "blood_rawr_zone";
 }

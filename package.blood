@@ -125,7 +125,7 @@ Package {
             ]
             include_dirs: ["native/vendor", "native/vendor/archive", "native/vendor/z", "native/vendor/bz2", "native/vendor/lzma/common_top", "native/vendor/lzma/liblzma/api", "native/vendor/lzma/liblzma/common", "native/vendor/lzma/liblzma/check", "native/vendor/lzma/liblzma/lz", "native/vendor/lzma/liblzma/lzma", "native/vendor/lzma/liblzma/rangecoder", "native/vendor/lzma/liblzma/simple", "native/vendor/lzma/liblzma/delta"]
         }
-        linux: Link { c_sources: ["native/stub.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED"], ld_flags: ["-pthread"] }
+        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED"], ld_flags: ["-pthread"] }
         windows: Link {
             c_sources: ["native/win.c"]
             c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED"]
