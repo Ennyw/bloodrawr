@@ -1,0 +1,172 @@
+namespace bloodrawr
+
+test "dates, sizes and kinds" {
+    assert when_text(1798448700) == "28 Dec 2026, 09:05" && when_text(1709164800) == "29 Feb 2024, 00:00"
+    assert when_text(798508800) == "22 Apr 1995, 00:00" && when_text(0) == ""
+    assert kind_of("a.PNG", false) == "PNG file" && kind_of("x.rar", false) == "RAR archive" && kind_of("Makefile", false) == "File"
+    assert size_text(1536) == "1.5 KB" && size_text(15784004812) == "14.7 GB" && size_text(709741) == "693 KB"
+    assert commas(11573) == "11,573" && trial_day(798508800) == 1
+}
+
+test "folders are named after their archive" {
+    assert stem_of("Holiday 2024.tar.gz") == "Holiday 2024" && stem_of("a.7z.001") == "a"
+    assert stem_of("split.part1.rar") == "split" && stem_of("Movie.PART03.rar") == "Movie" && stem_of("part1.rar") == "part1"
+}
+
+test "reads the engine's lists" {
+    provide { Native } {
+        let items = parse_list(std.bytes.of_str("0 0 d pics\n12345 1766917800 f pics/my cat.jpg\nnonsense\n"))
+        assert items.len() == 2 && items[0].dir && !items[1].dir
+        assert items[1].name == "pics/my cat.jpg" && items[1].size == 12345 && items[1].when > 1766800000
+    }
+}
+
+test "folders in an archive add up" {
+    let o = Opened { path: "x.zip", packed: 1, items: [
+        Item { name: "a/", size: 0, dir: true }, Item { name: "a/b/two.txt", size: 7, dir: false }, Item { name: "a/one.txt", size: 5, dir: false }
+        Item { name: "none/", size: 0, dir: true }, Item { name: "top.txt", size: 1, dir: false },
+    ] }
+    let top = inside_rows(o, "")
+    assert top.len() == 3 && top[0].name == "a" && top[0].dir && top[0].size == 12 && top[1].name == "none" && top[1].dir && top[2].name == "top.txt"
+    let a = inside_rows(o, "a/")
+    assert a.len() == 2 && a[0].path == "a/b" && a[0].size == 7 && inside_rows(o, "none/").is_empty()
+}
+
+/// Follows a job to its end.
+priv fn run(mut s: App, more: bool) needs { Native } {
+    if more { while step(mut s) { let _ = Native.state(20) } }
+}
+priv fn row_of(s: App, name: str) -> u64 {
+    for i in 0..s.rows.len() { if s.rows[i].name == name { return i } }
+    9999
+}
+priv fn new_app() -> App { App { day: 1, now: 1798400000, sheet: .None } }
+
+/// A TAR holding one small file for each name.
+priv fn tar_of(names: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for name in names {
+        let head = Vec.filled<u8>(1024, 0)
+        for i in 0..name.len() { head[i] = name.byte(i) }
+        let write = [(100u64, "0000644"), (124u64, "00000000002"), (136u64, "00000000000"), (148u64, "        "), (156u64, "0"), (257u64, "ustar"), (263u64, "00"), (512u64, "hi")]
+        for w in write { for i in 0..w.1.len() { head[w.0 + i] = w.1.byte(i) } }
+        let sum: u64 = 0
+        for i in 0..512u64 { sum += head[i].to_u64() }
+        for i in 0..6u64 { head[153 - i] = (48 + ((sum >> (3 * i)) & 7)).to_u8() }
+        head[154] = 0
+        for b in head { out.push(b) }
+    }
+    for _ in 0..1024u64 { out.push(0) }
+    out
+}
+
+test "names inside archives can't escape the folder" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        let evil: [str; 7] = ["../../evil.exe", "..\\..\\worse.exe", "/etc/passwd", "C:\\Windows\\x.dll", "notes.txt:hidden", "con.txt", "../.."]
+        std.sys.Fs.write("$home/evil.tar", tar_of(evil))?
+        let s = new_app()
+        let more = receive(mut s, ["$home/evil.tar"])
+        run(mut s, more)
+        assert s.open.is_some()
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted to evil" && !s.trouble
+        for name in ["evil.exe", "worse.exe", "etc/passwd", "C_/Windows/x.dll", "notes.txt_hidden", "_con.txt"] { assert std.sys.Fs.read_text("$home/evil/$name")? == "hi" }
+        assert std.sys.Fs.list(home)?.len() == 2 && std.sys.Fs.list(td.join(".")?)?.len() == 1
+    }
+}
+
+test "browse, zip, look inside, pick, extract, test and find" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("$home/Trip/day one")?
+        std.sys.Fs.make_dir_all("$home/Trip/nothing yet")?
+        std.sys.write_text("$home/Trip/plan.txt", "leave at nine")?
+        std.sys.write_text("$home/Trip/day one/[odd] *n\u{e4}me.txt", "odd")?
+        let big: Vec<u8> = [(i % 251).to_u8() for i in 0..6000000u64]
+        std.sys.Fs.write("$home/Trip/day one/big.bin", big.clone())?
+        let s = new_app()
+        go(mut s, home)
+        assert s.rows.len() == 2 && s.rows[0].up && s.rows[1].name == "Trip"
+
+        let more = pack(mut s, ["$home/Trip"])
+        run(mut s, more)
+        assert s.status == "Made Trip.zip" && !s.trouble
+        // The new ZIP is in the list, already picked, so one more press unpacks it.
+        assert s.picked[row_of(s, "Trip.zip")] && archives(s) == ["$home/Trip.zip"]
+        more = open_row(mut s, row_of(s, "Trip.zip"))
+        run(mut s, more)
+        assert place(s) == "$home/Trip.zip"
+        let _ = open_row(mut s, row_of(s, "Trip"))
+        assert row_of(s, "day one") == 1 && row_of(s, "nothing yet") == 2 && row_of(s, "plan.txt") == 3
+        more = check(mut s)
+        run(mut s, more)
+        assert s.status == FINE
+        // Dates survive the trip.
+        assert s.rows[3].when > 1700000000
+
+        // One picked folder comes out without its neighbours.
+        s.picked[1] = true
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted to Trip (2)"
+        assert std.sys.Fs.read("$home/Trip (2)/Trip/day one/big.bin")? == big
+        assert std.sys.Fs.read_text("$home/Trip (2)/Trip/day one/[odd] _n\u{e4}me.txt")? == "odd"
+        assert !std.sys.Fs.exists("$home/Trip (2)/Trip/plan.txt")?
+
+        // Two archives picked on disk come out one after the other, empty folders and all.
+        go(mut s, home)
+        more = pack(mut s, ["$home/Trip/plan.txt", "$home/Trip/nothing yet"])
+        run(mut s, more)
+        assert s.status == "Made Archive.zip"
+        std.sys.Fs.rename("$home/Trip/Archive.zip", "$home/Archive.zip")?
+        go(mut s, home)
+        for name in ["Archive.zip", "Trip.zip"] { let at = row_of(s, name); pick(mut s, at, true, false) }
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted 2 archives" && std.sys.Fs.exists("$home/Trip (3)/Trip/nothing yet")? && std.sys.Fs.exists("$home/Archive/nothing yet")?
+
+        s.find = "TRIP"
+        refresh(mut s)
+        assert s.rows.len() == 5
+    }
+}
+
+test "damage and rubbish are caught, and leave nothing behind" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/fake.rar", "not an archive at all")?
+        let s = new_app()
+        let more = receive(mut s, ["$home/fake.rar"])
+        run(mut s, more)
+        assert s.trouble && s.open is .None && s.status == "That's not an archive. Nice try."
+        std.sys.write_text("$home/a.txt", "hello there, hello there, hello there, hello there")?
+        more = pack(mut s, ["$home/a.txt"])
+        run(mut s, more)
+        let raw = std.sys.Fs.read("$home/a.txt.zip")?
+        // Somewhere in the middle of the squashed text.
+        let at = 30 + 5 + raw[28].to_u64() + 6
+        raw[at] = raw[at] ^ 255u8
+        std.sys.Fs.write("$home/bad.zip", raw)?
+        more = receive(mut s, ["$home/bad.zip"])
+        run(mut s, more)
+        more = check(mut s)
+        run(mut s, more)
+        assert s.trouble && s.status == "a.txt is damaged. Blame whoever sent it."
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.trouble && !std.sys.Fs.exists("$home/bad")?
+        more = pack(mut s, ["$home/gone.txt"])
+        run(mut s, more)
+        assert s.trouble && s.status == "Windows won't let me read gone.txt, so nothing was zipped." && !std.sys.Fs.exists("$home/gone.txt.zip")?
+    }
+}

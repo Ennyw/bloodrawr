@@ -1,0 +1,223 @@
+/// Names, sizes and dates, and asking `native/unpack.c` to read and make archives.
+namespace bloodrawr
+
+/// `when` is seconds since 1970 on this PC's own clock, or 0 when nobody knows.
+pub struct Item { pub name: str, pub size: u64, pub dir: bool, pub when: i64 = 0 }
+
+/// An opened archive.
+pub struct Opened {
+    pub path: str
+    /// The files in it, by name, and its folders, whose names end in `/`.
+    pub items: Vec<Item>
+    /// The size of the archive itself.
+    pub packed: u64
+}
+
+/// The last part of a path, with either kind of slash.
+pub fn leaf(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { at = i + 1 }
+    }
+    path[at..path.len()].clone()
+}
+
+/// `name` under `folder`, with the slashes this system uses.
+pub fn join(folder: str, name: str) -> str {
+    let whole = std.path.join(folder, name)
+    if std.os.windows() { whole.replace("/", "\\") } else { whole }
+}
+
+/// The folder holding `path`.
+pub fn folder_of(path: str) -> str {
+    let name = leaf(path)
+    if name.len() >= path.len() { return "." }
+    let cut = path.len() - name.len() - 1
+    // Keep the slash of a drive root such as `C:\`.
+    if cut == 0 || path.byte(cut - 1) == ':' { return path[0..cut + 1].clone() }
+    path[0..cut].clone()
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+const ENDINGS: [str; 13] = [
+    ".tar.gz", ".tar.xz", ".tar.bz2", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".zip", ".rar", ".7z", ".tar", ".jar",
+]
+
+/// The archive ending `name` has, or "".
+pub fn ending(name: str) -> str {
+    let low = lower(name)
+    for e in ENDINGS { if low.len() > e.len() && low.ends_with(e) { return e.clone() } }
+    ""
+}
+
+pub fn is_archive(path: str) -> bool { ending(leaf(path)) != "" }
+
+pub fn size_text(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let unit = "KB"
+    let by: u64 = 1024
+    if n >= 1073741824 { unit = "GB"; by = 1073741824 } else if n >= 1048576 { unit = "MB"; by = 1048576 }
+    let tenths = n / (by / 10)
+    if tenths >= 1000 || (tenths >= 100 && unit == "KB") { "${n / by} $unit" } else { "${tenths / 10}.${tenths % 10} $unit" }
+}
+
+/// 11573 -> "11,573"
+pub fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = std.bytes.Bytes.new()
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push_byte(',') }
+        out.push_byte(digits.byte(i))
+    }
+    out.to_str() ?? digits
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// Year, month and day.
+priv fn when_parts(t: i64) -> [u64; 3] {
+    let z = t / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    [year.to_u64(), month.to_u64(), (doy - (153 * mp + 2) / 5 + 1).to_u64()]
+}
+
+/// 0 -> "", otherwise like "28 Dec 2026, 09:05".
+pub fn when_text(t: i64) -> str {
+    if t <= 0 { return "" }
+    let d = when_parts(t)
+    let clock = t % 86400
+    "${d[2]} ${MONTHS[d[1] - 1]} ${d[0]}, ${two(clock / 3600)}:${two(clock % 3600 / 60)}"
+}
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Turns the engine's complaint into something worth reading. After a new line comes the file it's about.
+pub fn why(err: str) -> str {
+    let cut = err.find("\n") ?? err.len()
+    let low = lower(err[0..cut].clone())
+    let who = if cut < err.len() { fit(leaf(err[cut + 1..err.len()].clone()), 40) } else { "" }
+    if low.contains("encrypt") || low.contains("passphrase") || low.contains("password") || low.contains("crypto") {
+        return "It's got a password. I don't do passwords."
+    }
+    if low == "read" { return "Windows won't let me read $who, so nothing was zipped." }
+    if low == "write" { return if who == "" { "Windows won't let me save it there." } else { "Windows won't let me write $who." } }
+    if low == "mkdir" { return "Windows won't let me make a folder there." }
+    if low == "empty" { return "There's nothing in there. I'm good, not magic." }
+    if low == "gone" { return "That file's gone, or its first part is. Awkward." }
+    if low.contains("no space") { return "Your disk is full. Not my fault." }
+    if low.contains("unrecognized archive") { return "That's not an archive. Nice try." }
+    if low.contains("unsupported") || low.contains("not supported") { return "It's packed in a way I can't chew yet." }
+    if low.starts_with("data:") { return "$who is damaged. Blame whoever sent it." }
+    if low.contains("truncated") || low.contains("damaged") || low.contains("crc") || low.contains("checksum") || low.contains("bad ") || low.contains("too small block") {
+        return "That archive is damaged. Properly broken."
+    }
+    "That one refuses to open."
+}
+
+/// Text from another program: bytes that aren't UTF-8 become `?`.
+pub fn plain(bytes: [u8]) -> str {
+    if try { std.text.from_utf8_slice(bytes)? } is .Ok(s) { return s }
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_byte(if b < 128 { b } else { '?' }) }
+    out.to_str() ?? ""
+}
+
+/// Reads the list `native/unpack.c` makes: size, time, `d` or `f`, then the name.
+pub fn parse_list(bytes: [u8]) -> Vec<Item> needs { Native } {
+    let items: Vec<Item> = []
+    for line in plain(bytes).lines() {
+        let a = line.find(" ") ?? line.len()
+        let b = line.find_from(" ", std.num.min(a + 1, line.len())) ?? line.len()
+        if line.len() < b + 4 { continue }
+        let utc = std.num.parse_i64(line[a + 1..b]) ?? 0
+        items.push(Item {
+            name: line[b + 3..line.len()].clone(), size: std.num.parse_u64(line[0..a]) ?? 0
+            dir: line.byte(b + 1) == 'd', when: if utc > 0 { utc + Native.zone(utc) } else { 0 }
+        })
+    }
+    items
+}
+
+/// What's at a path: 0 nothing, 1 a file, 2 a folder.
+pub fn at_path(path: str) -> u32 needs { Native } { Native.look(std.bytes.of_str(path), size_of(path)) }
+
+/// A path that isn't taken yet: `Holiday`, `Holiday (2)`, `Holiday (3)`...
+pub fn free_path(folder: str, stem: str, end: str) -> str needs { Native } {
+    let first = join(folder, "$stem$end")
+    if at_path(first) == 0 { return first }
+    for n in 2..10000u64 {
+        let next = join(folder, "$stem ($n)$end")
+        if at_path(next) == 0 { return next }
+    }
+    first
+}
+
+/// An archive's name without its ending or volume number, which names the folder it unpacks to.
+pub fn stem_of(name: str) -> str {
+    let stem = whole(name[0..name.len() - ending(name).len()].clone())
+    if stem == "" { "Unpacked" } else { stem }
+}
+
+/// "split.part1" -> "split": one volume's name without its number.
+pub fn whole(stem: str) -> str {
+    let end = stem.len()
+    while end > 0 && stem.byte(end - 1) >= '0' && stem.byte(end - 1) <= '9' { end -= 1 }
+    if end == stem.len() || end <= 5 || lower(stem[end - 5..end].clone()) != ".part" { return stem.clone() }
+    stem[0..end - 5].clone()
+}
+
+pub enum Work { Extract, Test, Pack, List }
+
+/// Sets the engine going on its own thread. For `Pack`, `path` is the ZIP to make and `names` what goes in
+/// it. Otherwise `names` picks entries out of the archive, and none means all of them.
+pub fn start(kind: Work, path: str, into: str, names: Vec<str>) -> bool needs { Native } {
+    let which: u32 = match kind { .Extract => 0, .Test => 1, .Pack => 2, .List => 3 }
+    let list = std.text.join(names, "\n")
+    Native.work(which, std.bytes.of_str(path), size_of(path), std.bytes.of_str(into), size_of(into), std.bytes.of_str(list), size_of(list)) == 1
+}
+
+pub fn size_of(s: str) -> std.ffi.CSize { std.ffi.CSize.from_u64(s.len()) }
+
+/// What went wrong with the last job, in the engine's words.
+pub fn complaint() -> str needs { Native } {
+    let room = Vec.filled<u8>(512, 0)
+    let n = Native.why(mut room.items.slice_mut(0, 512), std.ffi.CSize.from_u64(512))
+    plain(room.view_of()[0..n])
+}
+
+/// The list the engine has just made, `n` bytes long.
+pub fn take_items(n: u64) -> Vec<Item> needs { Native } {
+    if n == 0 { return [] }
+    let room = Vec.filled<u8>(n, 0)
+    let _ = Native.take_list(mut room.items.slice_mut(0, n), std.ffi.CSize.from_u64(n))
+    parse_list(room)
+}
+
+/// What is in a folder on disk, or `None` when Windows won't say.
+pub fn look_in(dir: str) -> Option<Vec<Item>> needs { Native } {
+    let n = Native.folder(std.bytes.of_str(dir), size_of(dir))
+    if n == std.u64.MAX { .None } else { .Some(take_items(n)) }
+}
+
+/// The contents of the archive a `List` job has just read.
+pub fn contents(path: str) -> Opened needs { Native } {
+    let none = Vec.filled<u8>(1, 0)
+    let items = take_items(Native.take_list(mut none.items.slice_mut(0, 1), std.ffi.CSize.from_u64(0)))
+    for i in 0..items.len() { if items[i].dir && !items[i].name.ends_with("/") { items[i].name = "${items[i].name}/" } }
+    items.sort_by { a, b => a.name.cmp(b.name) }
+    Opened { path: path.clone(), items: items, packed: Native.packed() }
+}
