@@ -1,0 +1,57 @@
+namespace rawrmcp
+
+test "names fit patterns" {
+    assert fits("proj/logs/App-07.LOG", "*.log")
+    assert fits("proj/logs/a.log", "proj/*")
+    assert fits("proj/logs/a.log", "a.lo?")
+    assert !fits("proj/logs/a.log", "logs/*")
+    assert !fits("a.logs", "*.log")
+    assert fits("anything", "")
+}
+
+test "names that climb out are caught" {
+    assert climbs("../x")
+    assert climbs("a/../../x")
+    assert climbs("/etc/passwd")
+    assert climbs("C:/Windows/x.dll")
+    assert climbs("a\\..\\..\\x")
+    assert !climbs("a/../b")
+    assert !climbs("..notes/x...txt")
+}
+
+test "UTF-16 turns into UTF-8" {
+    let le: Vec<u8> = [0xff, 0xfe, 'h', 0, 0xe9, 0, 0x3d, 0xd8, 0x00, 0xde]
+    assert letters_of(le) is .Utf16 { big: false }
+    assert (from_utf16(le, false).to_str() ?? "") == "hé😀"
+    // Half a pair is a broken letter, not a crash.
+    let half: Vec<u8> = [0x3d, 0xd8]
+    assert (from_utf16(half, false).to_str() ?? "") == "\u{fffd}"
+}
+
+test "binary files aren't text" {
+    let b: Vec<u8> = [0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 9, 9]
+    assert letters_of(b) is .NotText
+    assert letters_of(std.bytes.of_str("plain old text")) is .Utf8
+}
+
+test "bad letters become question marks" {
+    let b: Vec<u8> = ['a', 0xff, 0xc3, 0xa9, 0xe2, 0x82]
+    assert plain(b) == "a?é??"
+}
+
+test "later parts are left to the first" {
+    assert is_later_part("x.part2.rar")
+    assert is_later_part("x.part010.RAR")
+    assert !is_later_part("x.part1.rar")
+    assert !is_later_part("part2.rar")
+    assert !is_later_part("x.rar")
+}
+
+test "sizes, counts and days read well" {
+    assert size_text(1536) == "1.5 KB"
+    assert commas(1234567) == "1,234,567"
+    assert many(1, "file") == "1 file"
+    assert many(2000, "file") == "2,000 files"
+    assert day_text(1798416000) == "2026-12-28"
+    assert day_text(-5) == ""
+}

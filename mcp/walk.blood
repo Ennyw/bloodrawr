@@ -1,0 +1,254 @@
+/// Walking through archives, and the archives inside them, with `native/reader.c`.
+namespace rawrmcp
+
+/// The C side. It only reads.
+pub extern service Reader {
+    fn open(@ptr path: [u8], path_n: std.ffi.CSize, @ptr pass: [u8], pass_n: std.ffi.CSize) -> u32 = "blood_rawr_open";
+    fn close() = "blood_rawr_close";
+    fn next() -> u32 = "blood_rawr_next";
+    fn name(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_name";
+    fn target(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_target";
+    fn kind(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_kind";
+    fn why(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_why";
+    fn flags() -> u32 = "blood_rawr_flags";
+    fn size() -> i64 = "blood_rawr_size";
+    fn when() -> i64 = "blood_rawr_when";
+    fn packed() -> u64 = "blood_rawr_packed";
+    fn read(@ptr mut out: [u8], cap: std.ffi.CSize) -> i64 = "blood_rawr_read";
+    fn seek(@ptr b: [u8], n: std.ffi.CSize, @ptr needle: [u8], k: std.ffi.CSize, from: u64) -> u64 = "blood_rawr_seek";
+    fn lines(@ptr b: [u8], n: std.ffi.CSize) -> u64 = "blood_rawr_lines";
+    fn enter(most: u64) -> u32 = "blood_rawr_enter";
+    fn look(@ptr path: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_look";
+    fn folder(@ptr path: [u8], path_n: std.ffi.CSize) -> u64 = "blood_rawr_folder";
+    fn take_list(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_take_list";
+}
+
+/// Between an archive's name and what's inside it: `old.zip!/notes.txt`.
+pub const IN: str = "!/"
+/// The biggest inner archive to hold in memory.
+pub const MOST_INNER: u64 = 268435456
+
+/// A file or folder in an archive. `size` is -1 when the archive doesn't say.
+pub struct Entry { pub name: str, pub size: i64, pub when: i64, pub dir: bool, pub link: bool, pub locked: bool }
+
+pub enum Step {
+    Entry { entry: Entry }
+    /// An inner archive ended. The text says why when it broke.
+    Up { trouble: str }
+    /// The walk is over. The text says why when the archive broke.
+    Over { trouble: str }
+}
+
+pub fn count(n: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(n) }
+
+/// Text from an archive: bytes that aren't UTF-8 become `?`.
+pub fn plain(bytes: [u8]) -> str {
+    if try { std.text.from_utf8_slice(bytes)? } is .Ok(s) { return s }
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let at: u64 = 0
+    while at < bytes.len() {
+        let long = letter(bytes, at)
+        if long == 0 { out.push_byte('?'); at += 1 } else { out.push_bytes(bytes[at..at + long]); at += long }
+    }
+    out.to_str() ?? ""
+}
+
+/// How many bytes the UTF-8 letter at `at` takes, or 0 when it isn't one.
+priv fn letter(bytes: [u8], at: u64) -> u64 {
+    let b = bytes[at]
+    if b < 128 { return 1 }
+    let long: u64 = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 }
+    if b < 0xc2 || at + long > bytes.len() { return 0 }
+    if try { std.bytes.validate_utf8(bytes[at..at + long])? }.is_ok() { long } else { 0 }
+}
+
+/// Opens an archive and starts at its first entry. Says why when it can't.
+pub fn open(path: str, password: str) -> str needs { Reader } {
+    if Reader.open(std.bytes.of_str(path), count(path.len()), std.bytes.of_str(password), count(password.len())) == 1 { "" } else { trouble() }
+}
+
+pub fn next() -> Step needs { Reader } {
+    let r = Reader.next()
+    if r == 0 { return .Over { trouble: "" } }
+    if r == 2 { return .Up { trouble: "" } }
+    if r == 3 { return .Up { trouble: trouble() } }
+    if r != 1 { return .Over { trouble: trouble() } }
+    let flags = Reader.flags()
+    let room = Vec.filled<u8>(4096, 0)
+    let n = Reader.name(mut room.items.slice_mut(0, 4096), count(4096))
+    let name = plain(room.view_of()[0..n])
+    let dir = flags % 2 == 1
+    while dir && name.ends_with("/") { name = name[0..name.len() - 1].clone() }
+    .Entry { entry: Entry { name, size: Reader.size(), when: Reader.when(), dir, link: flags / 4 % 2 == 1, locked: flags / 8 % 2 == 1 } }
+}
+
+/// Where the current link points.
+pub fn points_to() -> str needs { Reader } {
+    let room = Vec.filled<u8>(1024, 0)
+    let n = Reader.target(mut room.items.slice_mut(0, 1024), count(1024))
+    plain(room.view_of()[0..n])
+}
+
+pub fn kind() -> str needs { Reader } {
+    let room = Vec.filled<u8>(160, 0)
+    let n = Reader.kind(mut room.items.slice_mut(0, 160), count(160))
+    plain(room.view_of()[0..n])
+}
+
+/// Fills `room` from the current file. How much it got, 0 at the end, or -1.
+pub fn pour(mut room: Vec<u8>) -> i64 needs { Reader } {
+    let n = room.len()
+    Reader.read(mut room.items.slice_mut(0, n), count(n))
+}
+
+/// What went wrong, put so an AI can pass it on or do something about it.
+pub fn trouble() -> str needs { Reader } {
+    let room = Vec.filled<u8>(512, 0)
+    let n = Reader.why(mut room.items.slice_mut(0, 512), count(512))
+    let said = plain(room.view_of()[0..n])
+    let low = lower(said)
+    if low == "gone" { return "there's no file there, or its first part is missing" }
+    if low == "memory" { return "there isn't enough memory" }
+    if low == "big" { return "it's over ${size_text(MOST_INNER)}, too big to open while it's inside another archive. Extract it first" }
+    if low == "deep" { return "it's too many archives deep" }
+    if low.contains("incorrect passphrase") { return "that password is wrong" }
+    if low.contains("password") || low.contains("passphrase") || low.contains("encrypt") || low.contains("crypto") {
+        return "it's locked with a password. For a ZIP, ask the user for it and pass `password`. Locked RAR and 7z files can't be opened here"
+    }
+    if low.contains("unrecognized archive") { return "it isn't an archive that BloodRawr knows" }
+    if low.contains("seek error") { return "it's cut short, or a part of it is missing. If it's split, check that every part is in the same folder" }
+    if low.contains("truncated") || low.contains("too small block") || low.contains("end of file") { return "it's cut short: part of it is missing ($said)" }
+    if low.contains("decompression failed") || low.contains("crc") || low.contains("checksum") || low.contains("damaged") || low.contains("corrupt") || low.contains("bad data") {
+        return "it's damaged ($said)"
+    }
+    if low.contains("can't open") || low.contains("failed to open") { return "the system won't let me open it" }
+    if said == "" { "it's damaged" } else { said }
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(small(s.byte(i))) }
+    out.to_str() ?? s.clone()
+}
+pub fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+pub fn leaf(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == '\\' { at = i + 1 } }
+    path[at..path.len()].clone()
+}
+
+const ENDINGS: [str; 26] = [
+    ".zip", ".rar", ".7z", ".tar", ".tgz", ".txz", ".tbz2", ".tzst", ".gz", ".xz", ".bz2", ".zst", ".jar", ".war", ".apk", ".ipa",
+    ".cab", ".iso", ".lha", ".lzh", ".deb", ".cpio", ".whl", ".cbz", ".cbr", ".001",
+]
+/// ZIPs by another name. Worth searching, but nobody calls them archives.
+const PAPERS: [str; 7] = [".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"]
+
+pub fn is_archive(name: str) -> bool {
+    let low = lower(leaf(name))
+    for e in ENDINGS { if low.len() > e.len() && low.ends_with(e) { return true } }
+    false
+}
+pub fn is_paper(name: str) -> bool {
+    let low = lower(leaf(name))
+    for e in PAPERS { if low.len() > e.len() && low.ends_with(e) { return true } }
+    false
+}
+
+/// Whether this is a later part of a split archive, which opens along with the first.
+pub fn is_later_part(name: str) -> bool {
+    let low = lower(name)
+    if !low.ends_with(".rar") { return false }
+    let end = low.len() - 4
+    let from = end
+    while from > 0 && low.byte(from - 1) >= '0' && low.byte(from - 1) <= '9' { from -= 1 }
+    if from == end || from < 5 || low[from - 5..from] != ".part" { return false }
+    (std.num.parse_u64(low[from..end]) ?? 1) > 1
+}
+
+pub fn size_text(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let unit = "KB"
+    let by: u64 = 1024
+    if n >= 1073741824 { unit = "GB"; by = 1073741824 } else if n >= 1048576 { unit = "MB"; by = 1048576 }
+    let tenths = n / (by / 10)
+    if tenths >= 1000 { "${n / by} $unit" } else { "${tenths / 10}.${tenths % 10} $unit" }
+}
+
+/// 11573 -> "11,573"
+pub fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = std.bytes.Bytes.new()
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push_byte(',') }
+        out.push_byte(digits.byte(i))
+    }
+    out.to_str() ?? digits
+}
+
+/// "1 file", "2,000 files"
+pub fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "${commas(n)} ${what}s" } }
+
+/// Seconds since 1970 -> "2026-12-28", or "" when nobody knows.
+pub fn day_text(t: i64) -> str {
+    if t <= 0 || t > 253402300799 { return "" }
+    let z = t / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    "$year-${two(month)}-${two(doy - (153 * mp + 2) / 5 + 1)}"
+}
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Whether `name` fits `pattern`, where `*` is anything and `?` is one letter. Big and small letters are the
+/// same. A pattern without a slash is tried on the last part of the name too.
+pub fn fits(name: str, pattern: str) -> bool {
+    if pattern == "" { return true }
+    let n = lower(name)
+    let p = lower(pattern).replace("\\", "/")
+    if glob(n, p) { return true }
+    !p.contains("/") && glob(leaf(n), p)
+}
+priv fn glob(s: str, p: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    // Where to come back to: the last `*`, and how much it has eaten.
+    let star = std.u64.MAX
+    let ate: u64 = 0
+    while i < s.len() {
+        if j < p.len() && p.byte(j) == '*' { star = j; ate = i; j += 1 }
+        else if j < p.len() && (p.byte(j) == '?' || p.byte(j) == s.byte(i)) { i += 1; j += 1 }
+        else if star != std.u64.MAX { ate += 1; i = ate; j = star + 1 }
+        else { return false }
+    }
+    while j < p.len() && p.byte(j) == '*' { j += 1 }
+    j == p.len()
+}
+
+/// Goes to `want`, such as `docs`, or `old.zip!/docs` inside another archive. Leaves the walk at the start of
+/// the last archive named, and gives what's left to look for in there.
+pub fn step_in(want: str) -> Result<str, str> needs { Reader } {
+    let left = want.clone()
+    while left.contains(IN) {
+        let cut = left.find(IN) ?? 0
+        let inner = left[0..cut].clone()
+        let found = false
+        while !found {
+            match next() {
+                .Entry { entry } => if entry.name == inner || lower(entry.name) == lower(inner) {
+                    if Reader.enter(MOST_INNER) == 0 { return .Err("$inner won't open: ${trouble()}") }
+                    found = true
+                }
+                .Up { trouble } => { let _ = trouble; return .Err("there's no $inner in there") }
+                .Over { trouble } => return .Err(if trouble == "" { "there's no $inner in there" } else { "it stopped before $inner: $trouble" })
+            }
+        }
+        left = left[cut + 2..left.len()].clone()
+    }
+    .Ok(left)
+}

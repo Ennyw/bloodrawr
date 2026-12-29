@@ -1,0 +1,558 @@
+/// What an AI can ask for: `peek`, `read` and `find`.
+namespace rawrmcp
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PeekArgs {
+    pub archive: str
+    pub inside: Option<str> = .None
+    @std.Json(rename: "match")
+    pub pattern: Option<str> = .None
+    pub limit: Option<u64> = .None
+    pub password: Option<str> = .None
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ReadArgs {
+    pub archive: str
+    pub file: str
+    pub from_line: Option<u64> = .None
+    pub password: Option<str> = .None
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FindArgs {
+    pub path: str
+    pub text: str
+    pub files: Option<str> = .None
+    pub limit: Option<u64> = .None
+    pub password: Option<str> = .None
+}
+
+/// An answer. `picture` holds an image's bytes when that's what was asked for.
+pub struct Answer { pub text: str, pub bad: bool = false, pub picture: Vec<u8> = [], pub mime: str = "" }
+
+priv fn sorry(text: str) -> Answer { Answer { text: text.clone(), bad: true } }
+
+/// How long one question may take. Most AI apps give up after a minute.
+const PATIENCE: u64 = 45000000000
+
+/// What people paste: quotes around it, or `~` for their own folder.
+pub fn tidy_path(given: str) -> str needs { std.sys.Env } {
+    let p = given.trim().clone()
+    if p.len() > 1 && p.starts_with("\"") && p.ends_with("\"") { p = p[1..p.len() - 1].clone() }
+    if p == "~" || p.starts_with("~/") || p.starts_with("~\\") {
+        let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "~")
+        p = "$home${p[1..p.len()]}"
+    }
+    p
+}
+
+priv fn clean_inside(given: str) -> str {
+    let s = given.replace("\\", "/")
+    while s.starts_with("/") { s = s[1..s.len()].clone() }
+    while s.ends_with("/") && !s.ends_with(IN) { s = s[0..s.len() - 1].clone() }
+    // `old.zip` and `old.zip!/` are both fine for "in old.zip".
+    if !s.contains(IN) && is_archive(s) { return "$s$IN" }
+    if s.contains(IN) && !s.ends_with(IN) && is_archive(s) { return "$s$IN" }
+    s
+}
+
+priv fn known(n: i64) -> u64 { if n > 0 { n.to_u64() } else { 0 } }
+
+priv struct Pile { name: str, files: u64, size: u64, dir: bool }
+
+priv fn pile_line(p: Pile) -> str {
+    if p.dir { "  ${p.name}/  ${many(p.files, "file")}, ${size_text(p.size)}" } else { "  ${p.name}  ${size_text(p.size)}" }
+}
+
+/// What's in an archive: everything when it's small, and the shape of it when it isn't.
+pub fn peek(a: PeekArgs) -> Answer needs { Reader, std.sys.Clock, std.sys.Env } {
+    let path = tidy_path(a.archive)
+    let bad = open(path, a.password ?? "")
+    if bad != "" { return sorry("Can't open ${leaf(path)}: $bad.") }
+    let inside = match step_in(clean_inside(a.inside ?? "")) {
+        .Ok(left) => left
+        .Err(why) => { Reader.close(); return sorry("Can't look there: $why.") }
+    }
+    let pattern = a.pattern ?? ""
+    let limit = std.num.clamp(a.limit ?? 60, 1, 1000)
+    let until = std.sys.Clock.now() + PATIENCE
+    let under = if inside == "" { "" } else { "$inside/" }
+
+    let all: Vec<Entry> = []
+    let kind = ""
+    let folders: u64 = 0
+    let total: u64 = 0
+    let locked: u64 = 0
+    let unsure: u64 = 0
+    let sneaky: Vec<str> = []
+    let nested: Vec<str> = []
+    let ending = ""
+    let odd_links: Vec<str> = []
+    loop {
+        match next() {
+            .Entry { entry } => {
+                if kind == "" { kind = lead(kind_of()) }
+                if climbs(entry.name) && sneaky.len() < 5 { sneaky.push(entry.name.clone()) }
+                if entry.link {
+                    let to = points_to()
+                    if climbs(to) && odd_links.len() < 5 { odd_links.push("${entry.name} -> $to") }
+                }
+                if !(entry.name == inside || entry.name.starts_with(under)) || !fits(entry.name, pattern) { continue }
+                if entry.dir { folders += 1; continue }
+                if entry.locked { locked += 1 }
+                if entry.size < 0 { unsure += 1 }
+                total += known(entry.size)
+                if is_archive(entry.name) && nested.len() < 8 { nested.push(entry.name.clone()) }
+                all.push(move entry)
+            }
+            .Up { trouble } => { ending = trouble; break }
+            .Over { trouble } => { ending = trouble; break }
+        }
+        if std.sys.Clock.now() > until || all.len() >= 2000000 { ending = "stopped early because it's huge, so these totals are only for the part I got through"; break }
+    }
+    let packed = Reader.packed()
+    Reader.close()
+    if all.is_empty() && folders == 0 && ending != "" { return sorry("Can't read ${leaf(path)}: $ending.") }
+
+    let out = std.bytes.Bytes.new()
+    let shown = if (a.inside ?? "") == "" { leaf(path) } else { "${a.inside ?? ""} in ${leaf(path)}" }
+    out.push_str("$shown: ${if kind == "" { "empty" } else { kind }}, ${many(all.len(), "file")}")
+    if folders > 0 { out.push_str(" in ${many(folders, "folder")}") }
+    out.push_str(", ${size_text(total)} unpacked (the archive is ${size_text(packed)})")
+    if pattern != "" { out.push_str(", counting only names like $pattern") }
+    out.push_str("\n")
+    if all.is_empty() && (inside != "" || pattern != "") { out.push_str("Nothing in there fits. Try `peek` without `inside` or `match`.\n") }
+    if ending != "" { out.push_str("Warning: $ending.\n") }
+    if locked > 0 { out.push_str("${many(locked, "file")} locked with a password.\n") }
+    if unsure > 0 { out.push_str("${many(unsure, "file")} with no size given, counted as 0.\n") }
+    if !sneaky.is_empty() { out.push_str("Warning: names that try to climb out of the folder they're extracted to: ${std.text.join(sneaky, ", ")}\n") }
+    if !odd_links.is_empty() { out.push_str("Warning: links to places outside the archive: ${std.text.join(odd_links, ", ")}\n") }
+    if inside == "" && total > 1073741824 && total / std.num.max(packed, 1) > 500 {
+        out.push_str("Warning: it grows to ${commas(total / std.num.max(packed, 1))} times its size. It could be a zip bomb, so don't extract it without asking.\n")
+    }
+
+    if all.len() <= limit || pattern != "" {
+        all.sort_by { x, y => x.name.cmp(y.name) }
+        out.push_str("\n")
+        for i in 0..std.num.min(all.len(), limit) {
+            let day = day_text(all[i].when)
+            out.push_str("${all[i].name}  ${if all[i].size < 0 { "?" } else { size_text(known(all[i].size)) }}${if day == "" { "" } else { "  $day" }}\n")
+        }
+        if all.len() > limit { out.push_str("...and ${commas(all.len() - limit)} more. Narrow it with `match`, or raise `limit`.\n") }
+        return Answer { text: out.to_str() ?? "" }
+    }
+
+    // Too many to list, so: what's on top, the biggest, and the kinds.
+    let piles = pile_up(all, under.len())
+    // A lone folder holding everything says nothing, so go down through it.
+    let at = under.clone()
+    while piles.len() == 1 && piles[0].dir {
+        at = "$at${piles[0].name}/"
+        piles = pile_up(all, at.len())
+    }
+    piles.sort_by { x, y => y.size.cmp(x.size) }
+    out.push_str("\n${if at == "" { "At the top" } else { "In $at" }}, biggest first:\n")
+    for i in 0..std.num.min(piles.len(), 30) { out.push_str("${pile_line(piles[i])}\n") }
+    if piles.len() > 30 { out.push_str("  ...and ${commas(piles.len() - 30)} more\n") }
+
+    let kinds = kinds_of(all)
+    kinds.sort_by { x, y => y.files.cmp(x.files) }
+    let words: Vec<str> = []
+    for i in 0..std.num.min(kinds.len(), 12) { words.push("${kinds[i].name} ${commas(kinds[i].files)}") }
+    out.push_str("\nKinds of file: ${std.text.join(words, ", ")}\n")
+
+    all.sort_by { x, y => y.size.cmp(x.size) }
+    out.push_str("\nBiggest files:\n")
+    for i in 0..std.num.min(all.len(), 8) { out.push_str("  ${all[i].name}  ${size_text(known(all[i].size))}\n") }
+    if !nested.is_empty() { out.push_str("\nArchives inside it: ${std.text.join(nested, ", ")}${if nested.len() == 8 { "..." } else { "" }}\n") }
+    out.push_str("\nTo go further: `peek` with `inside` (a folder or an inner archive) or `match` (such as *.log), `find` to search, `read` for one file.\n")
+    Answer { text: out.to_str() ?? "" }
+}
+
+priv fn kind_of() -> str needs { Reader } { kind() }
+/// "RAR5" stays, "ZIP 2.0 (deflation)" becomes "ZIP".
+priv fn lead(s: str) -> str {
+    if s.starts_with("ZIP") { return "ZIP" }
+    if s.starts_with("raw") { return "one compressed file" }
+    s.clone()
+}
+
+/// Whether extracting this name could land outside the folder it's meant for.
+pub fn climbs(name: str) -> bool {
+    if name.starts_with("/") || name.starts_with("\\") || (name.len() > 1 && name.byte(1) == ':') { return true }
+    let depth: i64 = 0
+    for part in name.replace("\\", "/").split("/") {
+        if part == ".." { depth -= 1 } else if part != "" && part != "." { depth += 1 }
+        if depth < 0 { return true }
+    }
+    false
+}
+
+/// Files gathered by the first part of their name after `skip` letters.
+priv fn pile_up(all: Vec<Entry>, skip: u64) -> Vec<Pile> {
+    let bits: Vec<Pile> = []
+    for e in all {
+        if e.name.len() <= skip { bits.push(Pile { name: leaf(e.name), files: 1, size: known(e.size), dir: false }); continue }
+        let rest = e.name[skip..e.name.len()]
+        let cut = rest.find("/") ?? rest.len()
+        bits.push(Pile { name: rest[0..cut].clone(), files: 1, size: known(e.size), dir: cut < rest.len() })
+    }
+    gather(move bits)
+}
+
+priv fn kinds_of(all: Vec<Entry>) -> Vec<Pile> {
+    let bits: Vec<Pile> = []
+    for e in all {
+        let name = lower(leaf(e.name))
+        let dot = name.len()
+        for i in 1..std.num.max(name.len(), 1) { if name.byte(i) == '.' { dot = i } }
+        let kind = if dot >= name.len() || name.len() - dot > 9 { "(no ending)" } else { name[dot..name.len()].clone() }
+        bits.push(Pile { name: kind, files: 1, size: known(e.size), dir: false })
+    }
+    gather(move bits)
+}
+
+priv fn gather(move bits: Vec<Pile>) -> Vec<Pile> {
+    bits.sort_by { x, y => x.name.cmp(y.name) }
+    let out: Vec<Pile> = []
+    for b in bits {
+        let n = out.len()
+        if n > 0 && out[n - 1].name == b.name { out[n - 1].files += b.files; out[n - 1].size += b.size; out[n - 1].dir = out[n - 1].dir || b.dir }
+        else { out.push(b.clone()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- text
+
+pub enum Letters { Utf8, Utf16 { big: bool }, NotText }
+
+/// Guesses how a file's text is written from how it starts. Plenty of Windows logs are UTF-16.
+pub fn letters_of(start: [u8]) -> Letters {
+    let n = std.num.min(start.len(), 8192)
+    if n >= 2 && start[0] == 0xff && start[1] == 0xfe { return .Utf16 { big: false } }
+    if n >= 2 && start[0] == 0xfe && start[1] == 0xff { return .Utf16 { big: true } }
+    let odd: u64 = 0
+    let even: u64 = 0
+    for i in 0..n { if start[i] == 0 { if i % 2 == 0 { even += 1 } else { odd += 1 } } }
+    if odd + even == 0 { return .Utf8 }
+    if n >= 16 && even == 0 && odd > n * 2 / 5 { return .Utf16 { big: false } }
+    if n >= 16 && odd == 0 && even > n * 2 / 5 { return .Utf16 { big: true } }
+    .NotText
+}
+
+/// UTF-16 to UTF-8.
+pub fn from_utf16(bytes: [u8], big: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i: u64 = 0
+    while i + 1 < bytes.len() {
+        let c = unit(bytes, i, big)
+        i += 2
+        if c == 0xfeff { continue }
+        if c >= 0xd800 && c < 0xdc00 && i + 1 < bytes.len() {
+            let d = unit(bytes, i, big)
+            if d >= 0xdc00 && d < 0xe000 { c = 0x10000 + (c - 0xd800) * 1024 + (d - 0xdc00); i += 2 }
+        }
+        if c >= 0xd800 && c < 0xe000 { c = 0xfffd }
+        if c < 0x80 { out.push_byte(c.to_u8()) }
+        else if c < 0x800 { out.push_byte((0xc0 + c / 64).to_u8()); out.push_byte((0x80 + c % 64).to_u8()) }
+        else if c < 0x10000 { out.push_byte((0xe0 + c / 4096).to_u8()); out.push_byte((0x80 + c / 64 % 64).to_u8()); out.push_byte((0x80 + c % 64).to_u8()) }
+        else { out.push_byte((0xf0 + c / 262144).to_u8()); out.push_byte((0x80 + c / 4096 % 64).to_u8()); out.push_byte((0x80 + c / 64 % 64).to_u8()); out.push_byte((0x80 + c % 64).to_u8()) }
+    }
+    out
+}
+priv fn unit(b: [u8], i: u64, big: bool) -> u32 {
+    let x = b[i].to_u32()
+    let y = b[i + 1].to_u32()
+    if big { x * 256 + y } else { y * 256 + x }
+}
+
+/// How much is read at a time. Even, so UTF-16 letters stay whole.
+const CHUNK: u64 = 262144
+
+// ---------------------------------------------------------------- read
+
+/// The most text to give back at once.
+const PAGE: u64 = 24000
+const MOST_PICTURE: u64 = 3145728
+
+/// One file out of an archive, with nothing saved anywhere.
+pub fn read(a: ReadArgs) -> Answer needs { Reader, std.sys.Clock, std.sys.Env } {
+    let path = tidy_path(a.archive)
+    let pass = a.password ?? ""
+    let bad = open(path, pass)
+    if bad != "" { return sorry("Can't open ${leaf(path)}: $bad.") }
+    let given = a.file.replace("\\", "/")
+    while given.starts_with("/") { given = given[1..given.len()].clone() }
+    let want = match step_in(given) {
+        .Ok(left) => left
+        .Err(why) => { Reader.close(); return sorry("Can't get to it: $why.") }
+    }
+    let until = std.sys.Clock.now() + PATIENCE
+    let close: Vec<str> = []
+    let low = lower(want)
+    loop {
+        match next() {
+            .Entry { entry } => {
+                if entry.name == want && !entry.dir && !(entry.link && entry.size <= 0) {
+                    let out = read_here(entry, a.from_line ?? 1, until)
+                    Reader.close()
+                    return out
+                }
+                if entry.name == want && entry.link { let to = points_to(); Reader.close(); return Answer { text: "$want is a link to $to. Read that instead." } }
+                if entry.dir { if entry.name == want { Reader.close(); return sorry("$want is a folder. Use `peek` with `inside`.") }; continue }
+                let name = lower(entry.name)
+                if (name == low || leaf(name) == leaf(low)) && close.len() < 10 { close.push(entry.name.clone()) }
+            }
+            .Up { trouble } => { bad = trouble; break }
+            .Over { trouble } => { bad = trouble; break }
+        }
+        if std.sys.Clock.now() > until { bad = "it was taking too long"; break }
+    }
+    Reader.close()
+    if close.len() == 1 && bad == "" {
+        // Only one thing it could have meant.
+        let cut = given.len() - want.len()
+        let full = "${given[0..cut]}${close[0]}"
+        if full != given { return read(ReadArgs { archive: a.archive.clone(), file: full, from_line: a.from_line, password: a.password.clone() }) }
+    }
+    if bad != "" { return sorry("Didn't get to $want: $bad.") }
+    if close.is_empty() { return sorry("There's no $want in there. `peek` shows what is.") }
+    sorry("There's no $want in there, but there is: ${std.text.join(close, ", ")}")
+}
+
+priv fn picture_kind(b: [u8]) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return "image/jpeg" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "image/gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "image/webp" }
+    ""
+}
+
+priv fn read_here(e: Entry, from: u64, until: u64) -> Answer needs { Reader, std.sys.Clock } {
+    let room = Vec.filled<u8>(CHUNK, 0)
+    let got = pour(mut room)
+    if got < 0 { return sorry("Can't read ${e.name}: ${trouble()}.") }
+    if got == 0 { return Answer { text: "${e.name} is empty." } }
+    let n = got.to_u64()
+    let mime = picture_kind(room.view_of()[0..n])
+    if mime != "" {
+        let whole = std.bytes.Bytes.new()
+        while got > 0 && whole.len() <= MOST_PICTURE {
+            whole.push_bytes(room.view_of()[0..got.to_u64()])
+            got = pour(mut room)
+        }
+        if got < 0 { return sorry("Can't read ${e.name}: ${trouble()}.") }
+        if whole.len() > MOST_PICTURE { return Answer { text: "${e.name} is a picture ($mime, ${size_text(known(e.size))}), too big to show here." } }
+        return Answer { text: "${e.name}, ${size_text(whole.len())}", picture: std.bytes.Bytes.into_vec(move whole), mime }
+    }
+    let letters = letters_of(room.view_of()[0..n])
+    if letters is .NotText {
+        let hex = std.bytes.Bytes.new()
+        for i in 0..std.num.min(n, 32) { hex.push_str("${digit(room[i] / 16)}${digit(room[i] % 16)} ") }
+        let what = if is_archive(e.name) || is_paper(e.name) { " It's an archive itself, so `peek` with `inside` set to it works, and so does `find`." } else { "" }
+        return Answer { text: "${e.name} isn't text (${if e.size < 0 { "size unknown" } else { size_text(known(e.size)) }}). It starts: ${hex.to_str() ?? ""}$what" }
+    }
+    let first = std.num.max(from, 1)
+    let page = std.bytes.Bytes.new()
+    let line: u64 = 1
+    // The last line that made it in.
+    let last: u64 = 0
+    let full = false
+    while got > 0 && !full {
+        let bytes = match letters {
+            .Utf16 { big } => from_utf16(room.view_of()[0..got.to_u64()], big)
+            _ => { let b = std.bytes.Bytes.with_capacity(got.to_u64()); b.push_bytes(room.view_of()[0..got.to_u64()]); b }
+        }
+        let b = bytes.view_of()
+        let start: u64 = 0
+        let i: u64 = 0
+        while i < b.len() && !full {
+            if b[i] == '\n' {
+                if line >= first { page.push_bytes(b[start..i + 1]); last = line; if page.len() >= PAGE { full = true } }
+                line += 1
+                start = i + 1
+            } else if line >= first && page.len() + (i - start) >= PAGE * 2 {
+                // One endless line: give what fits.
+                page.push_bytes(b[start..i]); last = line; full = true
+            }
+            i += 1
+        }
+        if !full && line >= first && start < b.len() { page.push_bytes(b[start..b.len()]); last = line }
+        if !full { got = pour(mut room) }
+        if std.sys.Clock.now() > until { break }
+    }
+    let note = if got < 0 { "\n[It breaks off here: ${trouble()}.]" }
+        else if full && page.len() >= PAGE * 2 { "\n[Cut off: line $last is very long. Use `find` to look inside it.]" }
+        else if full { "\n[Lines $first to $last. There may be more: `read` again with from_line ${last + 1}.]" }
+        else if last == 0 { "[There's no line $first. It has ${many(line, "line")}.]" }
+        else { "" }
+    Answer { text: "${plain(page.view_of())}$note" }
+}
+priv fn digit(n: u8) -> str { "0123456789abcdef"[n.to_u64()..n.to_u64() + 1].clone() }
+
+// ---------------------------------------------------------------- find
+
+priv struct Hunt {
+    needle: Vec<u8>, files: str, limit: u64, until: u64, pass: str
+    hits: Vec<str> = [], names: Vec<str> = [], troubles: Vec<str> = []
+    more: bool = false, late: bool = false, looked: u64 = 0, binary: u64 = 0, locked: u64 = 0, archives: u64 = 0, bytes: u64 = 0
+}
+
+/// Looks for text in one archive, or in every archive in a folder, and in the archives inside those.
+pub fn find(a: FindArgs) -> Answer needs { Reader, std.sys.Clock, std.sys.Env } {
+    let path = tidy_path(a.path)
+    if a.text == "" { return sorry("There's nothing to look for.") }
+    if a.text.contains("\n") { return sorry("`text` has to fit on one line.") }
+    let h = Hunt {
+        needle: std.bytes.of_str(lower(a.text)), files: a.files.clone() ?? "", limit: std.num.clamp(a.limit ?? 50, 1, 500)
+        until: std.sys.Clock.now() + PATIENCE, pass: a.password.clone() ?? ""
+    }
+    let what = Reader.look(std.bytes.of_str(path), count(path.len()))
+    if what == 0 { return sorry("There's nothing at $path.") }
+    if what == 2 {
+        search_folder(mut h, path, "", 0)
+        if h.archives == 0 && h.troubles.is_empty() { return sorry("There are no archives in $path.") }
+    } else { search(mut h, path, "") }
+    if h.archives == 0 && !h.troubles.is_empty() { return sorry("Couldn't search it. ${h.troubles[0]}.") }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str(if h.hits.is_empty() { "No matches in the text" } else { "${many(h.hits.len(), "match").replace("matchs", "matches")}${if h.more { " so far" } else { "" }}" })
+    out.push_str(", after ${size_text(h.bytes)} in ${many(h.looked, "file")}")
+    if what == 2 { out.push_str(" from ${many(h.archives, "archive")}") }
+    if h.binary > 0 { out.push_str(". ${commas(h.binary)} weren't text, so only their names were checked") }
+    out.push_str(".\n")
+    if h.locked > 0 { out.push_str("Not everything was searched: ${many(h.locked, "file")} locked with a password. Ask the user for it and pass `password`.\n") }
+    if !h.troubles.is_empty() { out.push_str("Not everything was searched, because of the problems listed at the end.\n") }
+    for l in h.hits { out.push_str("$l\n") }
+    if !h.names.is_empty() { out.push_str("\nIn file names:\n"); for l in h.names { out.push_str("$l\n") } }
+    if h.more { out.push_str("\nStopped at ${h.limit} matches. Narrow it with `files`, or raise `limit`.\n") }
+    if h.late { out.push_str("\nRan out of time, so this isn't everything. Narrow it with `files`, or one archive at a time.\n") }
+    if !h.troubles.is_empty() { out.push_str("\nProblems:\n"); for t in h.troubles { out.push_str("$t\n") } }
+    Answer { text: out.to_str() ?? "" }
+}
+
+priv fn grumble(mut h: Hunt, text: str) { if h.troubles.len() < 10 { h.troubles.push(text.clone()) } else if h.troubles.len() == 10 { h.troubles.push("...and more") } }
+
+priv fn search_folder(mut h: Hunt, folder: str, shown: str, depth: u64) needs { Reader, std.sys.Clock } {
+    let n = Reader.folder(std.bytes.of_str(folder), count(folder.len()))
+    if n == std.u64.MAX { grumble(mut h, "$folder: the system won't let me look in it"); return }
+    if n == 0 { return }
+    let room = Vec.filled<u8>(n, 0)
+    let _ = Reader.take_list(mut room.items.slice_mut(0, n), count(n))
+    // Each line is the size, the time, `d` or `f`, and the name.
+    let lines = plain(room.view_of()).lines()
+    for line in lines {
+        if h.more || h.late { return }
+        let one = line.find(" ") ?? line.len()
+        let two = line.find_from(" ", std.num.min(one + 1, line.len())) ?? line.len()
+        if line.len() < two + 4 { continue }
+        let name = line[two + 3..line.len()].clone()
+        let full = if folder.ends_with("/") || folder.ends_with("\\") { "$folder$name" } else { "$folder/$name" }
+        if line.byte(two + 1) == 'd' { if depth < 8 { search_folder(mut h, full, "$shown$name/", depth + 1) } }
+        else if is_archive(name) && !is_later_part(name) { search(mut h, full, "$shown$name$IN") }
+    }
+}
+
+priv fn search(mut h: Hunt, path: str, shown: str) needs { Reader, std.sys.Clock } {
+    let bad = open(path, h.pass)
+    if bad != "" { grumble(mut h, "${leaf(path)}: $bad"); return }
+    h.archives += 1
+    // What to put in front of names, one for each archive we're inside.
+    let trail: Vec<str> = [shown.clone()]
+    let room = Vec.filled<u8>(CHUNK, 0)
+    loop {
+        let at = trail[trail.len() - 1].clone()
+        match next() {
+            .Over { trouble } => { if trouble != "" { grumble(mut h, "${leaf(path)}: $trouble") }; break }
+            .Up { trouble } => { if trouble != "" { grumble(mut h, "$at $trouble") }; let _ = try trail.pop() }
+            .Entry { entry } => {
+                let full = "$at${entry.name}"
+                if entry.dir || entry.link { continue }
+                let inner = is_archive(entry.name) || is_paper(entry.name)
+                let ours = fits(entry.name, h.files)
+                if ours && has(std.bytes.of_str(lower(entry.name)), h.needle) {
+                    if h.names.len() < 20 { h.names.push(full.clone()) } else if h.names.len() == 20 { h.names.push("...and more") }
+                }
+                if inner && entry.locked && h.pass == "" { h.locked += 1; continue }
+                if inner && (!ours || h.files == "" || is_archive(entry.name)) || (inner && is_paper(entry.name)) {
+                    if Reader.enter(MOST_INNER) == 1 { trail.push("$full$IN") }
+                    else if !is_paper(entry.name) { grumble(mut h, "$full: ${trouble()}") }
+                    continue
+                }
+                if ours && entry.locked && h.pass == "" { h.locked += 1; continue }
+                if ours { search_file(mut h, full, mut room) }
+            }
+        }
+        if std.sys.Clock.now() > h.until { h.late = true }
+        if h.more || h.late { break }
+    }
+    Reader.close()
+}
+
+/// Where `needle` (small letters) first is in `b` from `from`, or the end.
+pub fn seek(b: [u8], needle: [u8], from: u64) -> u64 needs { Reader } { Reader.seek(b, count(b.len()), needle, count(needle.len()), from) }
+priv fn has(b: [u8], needle: [u8]) -> bool needs { Reader } { seek(b, needle, 0) < b.len() }
+
+/// The line around a match, with its ends trimmed when it's long.
+priv fn around(b: [u8], from: u64, to: u64, hit: u64, n: u64) -> str {
+    let a = if hit > from + 90 { hit - 80 } else { from }
+    let z = std.num.min(to, std.num.max(hit + n + 110, a + 200))
+    // Don't cut a letter in half.
+    while a < hit && b[a] >= 0x80 && b[a] < 0xc0 { a += 1 }
+    while z < to && z > hit && b[z] >= 0x80 && b[z] < 0xc0 { z -= 1 }
+    let s = plain(b[a..z]).trim().clone()
+    "${if a > from { "..." } else { "" }}$s${if z < to { "..." } else { "" }}"
+}
+
+priv fn search_file(mut h: Hunt, name: str, mut room: Vec<u8>) needs { Reader, std.sys.Clock } {
+    h.looked += 1
+    // What's left of the last chunk: the start of a line that isn't over yet.
+    let held = std.bytes.Bytes.new()
+    let line: u64 = 1
+    let letters: Letters = .Utf8
+    let first = true
+    loop {
+        let got = pour(mut room)
+        if got < 0 { grumble(mut h, "$name: ${trouble()}"); return }
+        let n = got.to_u64()
+        if n > 0 && first { letters = letters_of(room.view_of()[0..n]); if letters is .NotText { h.binary += 1; h.bytes += n; return } }
+        first = false
+        h.bytes += n
+        match letters {
+            .Utf16 { big } => held.push_bytes(from_utf16(room.view_of()[0..n], big).view_of())
+            _ => held.push_bytes(room.view_of()[0..n])
+        }
+        let b = held.view_of()
+        // Whole lines only, unless this is the end or the line is endless.
+        let end = b.len()
+        if n > 0 {
+            while end > 0 && b[end - 1] != '\n' { end -= 1 }
+            if end == 0 && b.len() > CHUNK * 4 { end = b.len() }
+        }
+        let start: u64 = 0
+        let at = seek(b[0..end], h.needle, 0)
+        while at < end {
+            line += Reader.lines(b[start..at], count(at - start))
+            // Back to the start of this line.
+            let begin = at
+            while begin > start && b[begin - 1] != '\n' { begin -= 1 }
+            start = begin
+            let stop = at
+            while stop < end && b[stop] != '\n' { stop += 1 }
+            if h.hits.len() >= h.limit { h.more = true; return }
+            h.hits.push("$name:$line: ${around(b, start, stop, at, h.needle.len())}")
+            // On to the next line. One mention a line is enough.
+            at = if stop < end { seek(b[0..end], h.needle, stop) } else { end }
+        }
+        line += Reader.lines(b[start..end], count(end - start))
+        if n == 0 { return }
+        let rest = std.bytes.Bytes.with_capacity(b.len() - end + CHUNK)
+        rest.push_bytes(b[end..b.len()])
+        held = move rest
+        if std.sys.Clock.now() > h.until { h.late = true; return }
+    }
+}

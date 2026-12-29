@@ -10,6 +10,9 @@ it. It isn't signed, so Windows may say it "protected your PC": choose **More in
 **[Download BloodRawr for Linux](https://github.com/Ennyw/bloodrawr/raw/main/download/BloodRawr-linux.tar.xz)** (1.45 MB zipped, new).
 Extract it and run `BloodRawr`. It needs 64-bit Linux from 2022 or later, such as Ubuntu 22.04 or Debian 12, and a Vulkan driver.
 
+**[BloodRawr for AI](mcp/README.md)** (new) has no window at all. It's an MCP server that lets Claude and other AI apps look inside
+archives without extracting them.
+
 One 1.4 MB `.exe` for 64-bit Windows, written in [Blood](https://github.com/anomalyco/blood) with a native window
 drawn on your graphics card. No installer, no account, no Electron. It fits on a floppy disk, with 12 KB to spare.
 The Linux one is 3.6 MB, because it brings its own graphics library, but the download still fits on a floppy. By 3 KB.
