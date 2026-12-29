@@ -1,5 +1,7 @@
 # BloodRawr
 
+[![Awesome Blood](https://img.shields.io/badge/Awesome-Blood-7a1f2b)](https://ngmisl.github.io/awesome-blood/)
+
 The archive manager you'll never pay for. You're on a 40-day free trial. It's day eleven thousand and something.
 
 ![The trial popup: your 40-day free trial, day 11,574](docs/popup.png)
