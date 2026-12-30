@@ -49,7 +49,7 @@ does that. Files from a downloaded archive keep Windows' "this came from the int
 
 ## Build it
 
-You need Blood 0.0.25 and its [Windows tools](https://github.com/anomalyco/blood/blob/dev/docs/windows-bootstrap.md).
+You need Blood 0.0.28 and its [Windows tools](https://github.com/anomalyco/blood/blob/dev/docs/windows-bootstrap.md).
 
 ```powershell
 blood test
