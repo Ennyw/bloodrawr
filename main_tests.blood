@@ -10,6 +10,7 @@ test "dates, sizes and kinds" {
 
 test "folders are named after their archive" {
     assert stem_of("Holiday 2024.tar.gz") == "Holiday 2024" && stem_of("a.7z.001") == "a"
+    assert stem_of("Ubuntu 24.04.ISO") == "Ubuntu 24.04" && stem_of("logs.tar.zst") == "logs" && stem_of("old.tar.Z") == "old"
     assert stem_of("split.part1.rar") == "split" && stem_of("Movie.PART03.rar") == "Movie" && stem_of("part1.rar") == "part1"
 }
 
@@ -135,6 +136,49 @@ test "browse, zip, look inside, pick, extract, test and find" {
         s.find = "TRIP"
         refresh(mut s)
         assert s.rows.len() == 5
+    }
+}
+
+/// An old-style CPIO holding one small file for each name.
+priv fn cpio_of(names: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..names.len() + 1 {
+        let end = i == names.len()
+        let name = if end { "TRAILER!!!" } else { names[i].clone() }
+        out.push_str("070707000000000001100644000000000000000001000000")
+        out.push_str("00000000000")
+        let n = name.len() + 1
+        out.push_str("000${n / 64}${n / 8 % 8}${n % 8}")
+        out.push_str(if end { "00000000000" } else { "00000000002" })
+        out.push_str(name)
+        out.push_byte(0)
+        if !end { out.push_str("hi") }
+    }
+    [b for b in out.view_of()]
+}
+
+test "opens the other kinds, and says when it can't" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write("$home/box.cpio", cpio_of([".", "a.txt", "in/b.txt"]))?
+        let s = new_app()
+        let more = receive(mut s, ["$home/box.cpio"])
+        run(mut s, more)
+        assert s.open.is_some() && row_of(s, "in") == 1 && row_of(s, "a.txt") == 2
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted to box" && std.sys.Fs.read_text("$home/box/in/b.txt")? == "hi"
+        // A disc that is only UDF, as Windows' own are.
+        let disc = Vec.filled<u8>(65536, 0)
+        let mark = "NSR02"
+        for i in 0..mark.len() { disc[18 * 2048 + 1 + i] = mark.byte(i) }
+        std.sys.Fs.write("$home/win.iso", disc)?
+        more = receive(mut s, ["$home/win.iso"])
+        run(mut s, more)
+        assert s.trouble && s.status == "That ISO's the kind only ${boss()} can read. Double-click it there."
     }
 }
 

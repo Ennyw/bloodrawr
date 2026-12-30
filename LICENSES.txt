@@ -496,7 +496,7 @@ Apache License
 
    END OF TERMS AND CONDITIONS
 
-==================== Zstandard 1.5.7 (only in BloodRawr for AI) ====================
+==================== Zstandard 1.5.7 ====================
 
 BSD License
 

@@ -1,7 +1,7 @@
 /// BloodRawr: a small archive manager with a very long trial.
 Package {
     name: "bloodrawr"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "bloodrawr.main"
     // No `.Net`: Blood refuses to build this if anything in it tries to go online.
     caps: [.Clock, .Env]
@@ -16,9 +16,26 @@ Package {
     ffi: Ffi {
         symbols: ["blood_rawr_*"]
         common: Link {
-            // libarchive, xz, zlib and bzip2: the parts that read archives and write ZIPs.
+            // libarchive, xz, zlib, bzip2 and Zstandard: the parts that read archives and write ZIPs.
             c_sources: [
                 "native/unpack.c",
+                "native/vendor/archive/archive_read_support_filter_compress.c",
+                "native/vendor/archive/archive_read_support_filter_zstd.c",
+                "native/vendor/archive/archive_read_support_format_ar.c",
+                "native/vendor/archive/archive_read_support_format_cab.c",
+                "native/vendor/archive/archive_read_support_format_cpio.c",
+                "native/vendor/archive/archive_read_support_format_iso9660.c",
+                "native/vendor/archive/archive_read_support_format_lha.c",
+                "native/zstd/common/debug.c",
+                "native/zstd/common/entropy_common.c",
+                "native/zstd/common/error_private.c",
+                "native/zstd/common/fse_decompress.c",
+                "native/zstd/common/xxhash.c",
+                "native/zstd/common/zstd_common.c",
+                "native/zstd/decompress/huf_decompress.c",
+                "native/zstd/decompress/zstd_ddict.c",
+                "native/zstd/decompress/zstd_decompress.c",
+                "native/zstd/decompress/zstd_decompress_block.c",
                 "native/vendor/archive/archive_acl.c",
                 "native/vendor/archive/archive_blake2s_ref.c",
                 "native/vendor/archive/archive_blake2sp_ref.c",
@@ -123,12 +140,12 @@ Package {
                 "native/vendor/z/trees.c",
                 "native/vendor/z/zutil.c",
             ]
-            include_dirs: ["native/vendor", "native/vendor/archive", "native/vendor/z", "native/vendor/bz2", "native/vendor/lzma/common_top", "native/vendor/lzma/liblzma/api", "native/vendor/lzma/liblzma/common", "native/vendor/lzma/liblzma/check", "native/vendor/lzma/liblzma/lz", "native/vendor/lzma/liblzma/lzma", "native/vendor/lzma/liblzma/rangecoder", "native/vendor/lzma/liblzma/simple", "native/vendor/lzma/liblzma/delta"]
+            include_dirs: ["native/zstd", "native/vendor", "native/vendor/archive", "native/vendor/z", "native/vendor/bz2", "native/vendor/lzma/common_top", "native/vendor/lzma/liblzma/api", "native/vendor/lzma/liblzma/common", "native/vendor/lzma/liblzma/check", "native/vendor/lzma/liblzma/lz", "native/vendor/lzma/liblzma/lzma", "native/vendor/lzma/liblzma/rangecoder", "native/vendor/lzma/liblzma/simple", "native/vendor/lzma/liblzma/delta"]
         }
-        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED"], ld_flags: ["-pthread"] }
+        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1"], ld_flags: ["-pthread"] }
         windows: Link {
             c_sources: ["native/win.c"]
-            c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED"]
+            c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1"]
             libs: ["shell32", "user32", "advapi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }

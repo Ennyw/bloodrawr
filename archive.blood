@@ -48,8 +48,9 @@ pub fn lower(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
-const ENDINGS: [str; 13] = [
-    ".tar.gz", ".tar.xz", ".tar.bz2", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".zip", ".rar", ".7z", ".tar", ".jar",
+const ENDINGS: [str; 23] = [
+    ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.z", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".tzst", ".zip", ".rar", ".7z",
+    ".tar", ".jar", ".iso", ".cab", ".deb", ".lha", ".lzh", ".cpio", ".ar",
 ]
 
 /// The archive ending `name` has, or "".
@@ -121,6 +122,7 @@ pub fn why(err: str) -> str {
     if low == "mkdir" { return "${boss()} won't let me make a folder there." }
     if low == "empty" { return "There's nothing in there. I'm good, not magic." }
     if low == "gone" { return "That file's gone, or its first part is. Awkward." }
+    if low == "udf" { return "That ISO's the kind only ${boss()} can read. Double-click it there." }
     if low.contains("no space") { return "Your disk is full. Not my fault." }
     if low.contains("unrecognized archive") { return "That's not an archive. Nice try." }
     if low.contains("unsupported") || low.contains("not supported") { return "It's packed in a way I can't chew yet." }

@@ -266,6 +266,8 @@ static char *name_of(struct archive_entry *e, int twin) {
     if (!out) return NULL;
     for (char *p = out; *p; p++) if (*p == '\\' || *p == '\n' || *p == '\r') *p = *p == '\\' ? '/' : '_';
     while (out[0] == '.' && out[1] == '/') memmove(out, out + 2, strlen(out + 2) + 1);
+    // ISOs and some TARs list the folder everything's in.
+    if (!strcmp(out, ".")) { free(out); return NULL; }
     return out;
 }
 
@@ -345,6 +347,38 @@ static char *volume(const char *path, int n) {
     return out;
 }
 
+// Windows' own discs are UDF, which libarchive can't read. All it finds is a note saying so.
+static int only_udf(const pc *p) {
+    FILE *f = open_file(p);
+    char id[6] = {0};
+    int udf = 0;
+    if (!f) return 0;
+    for (long at = 16; at < 32 && !udf; at++)
+        udf = !fseek(f, at * 2048 + 1, SEEK_SET) && fread(id, 1, 5, f) == 5 && (!strcmp(id, "NSR02") || !strcmp(id, "NSR03"));
+    fclose(f);
+    if (!udf) return 0;
+    struct archive *a = archive_read_new();
+    struct archive_entry *e;
+    int files = 0, note = 0;
+    archive_read_support_format_iso9660(a);
+#ifdef _WIN32
+    int r = archive_read_open_filename_w(a, p, 65536);
+#else
+    int r = archive_read_open_filename(a, p, 65536);
+#endif
+    while (r == ARCHIVE_OK && files < 2) {
+        int got = archive_read_next_header(a, &e);
+        if (got != ARCHIVE_OK && got != ARCHIVE_WARN) break;
+        if (archive_entry_filetype(e) == AE_IFDIR) continue;
+        char *name = name_of(e, 0);
+        files++;
+        note = name && strlen(name) == 10 && (name[0] | 32) == 'r' && !strcmp(name + 6, name[0] == 'R' ? ".TXT" : ".txt");
+        free(name);
+    }
+    archive_read_free(a);
+    return files == 0 || (files == 1 && note);
+}
+
 // `all` gets the size of every volume together.
 static struct archive *open_archive(int64_t *all) {
     struct archive *a = archive_read_new();
@@ -356,6 +390,13 @@ static struct archive *open_archive(int64_t *all) {
     archive_read_support_format_7zip(a);
     archive_read_support_format_zip(a);
     archive_read_support_format_tar(a);
+    archive_read_support_filter_zstd(a);
+    archive_read_support_filter_compress(a);
+    archive_read_support_format_iso9660(a);
+    archive_read_support_format_cab(a);
+    archive_read_support_format_lha(a);
+    archive_read_support_format_cpio(a);
+    archive_read_support_format_ar(a);
     pc *parts[1001] = {0};
     size_t n = 0;
     *all = 0;
@@ -367,7 +408,10 @@ static struct archive *open_archive(int64_t *all) {
         int dir;
         free(name);
         if (!p || !look(p, &size, &when, &dir)) { free(p); break; }
-        if (!n) read_note(p);
+        if (!n) {
+            if (only_udf(p)) { blame("udf", NULL); free(p); archive_read_free(a); return NULL; }
+            read_note(p);
+        }
         *all += size;
         parts[n] = p;
     }

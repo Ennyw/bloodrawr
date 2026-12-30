@@ -54,6 +54,7 @@ bloodrawr-mcp find ~/Downloads "order 9917" "*.log"
 ## Worth knowing
 
 - It opens any archive your account can read, and your AI app sees whatever it reads out of one.
+- ISOs that are only UDF, such as the ones Windows comes on, look nearly empty to it.
 - It can't open locked RAR or 7z files, installers made with NSIS or Inno Setup, or ARJ.
 - An archive inside another one has to be under 256 MB.
 - Searching a Word or Excel file looks through its raw XML, so it can miss words that Office has split up.
