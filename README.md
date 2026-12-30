@@ -12,8 +12,9 @@ it. It isn't signed, so Windows may say it "protected your PC": choose **More in
 **[Download BloodRawr for Linux](https://github.com/Ennyw/bloodrawr/raw/main/download/BloodRawr-linux.tar.xz)** (1.45 MB zipped, new).
 Extract it and run `BloodRawr`. It needs 64-bit Linux from 2022 or later, such as Ubuntu 22.04 or Debian 12, and a Vulkan driver.
 
-**[BloodRawr for AI](mcp/README.md)** (new) has no window at all. It's an MCP server that lets Claude and other AI apps look inside
-archives without extracting them.
+**[Download BloodRawr for AI](https://github.com/Ennyw/bloodrawr/raw/main/download/BloodRawr-MCP.mcpb)** (0.9 MB, new). No window at
+all: it's an MCP server that lets Claude and other AI apps look inside archives without extracting them. It opens more than the
+app does, ISOs included. [How to set it up](mcp/README.md).
 
 One 1.4 MB `.exe` for 64-bit Windows, written in [Blood](https://github.com/anomalyco/blood) with a native window
 drawn on your graphics card. No installer, no account, no Electron. It fits on a floppy disk, with 12 KB to spare.
@@ -26,6 +27,19 @@ The Linux one is 3.6 MB, because it brings its own graphics library, but the dow
 - **Add** files and folders to a new ZIP, or drag them in.
 - **Test** an archive for damage before you blame it.
 - **Buy a licence.** Go on. See what happens.
+
+## What opens what
+
+| | The app | BloodRawr for AI |
+| --- | --- | --- |
+| RAR, 7z, ZIP, TAR, split archives | Yes | Yes |
+| ISO, CAB, DEB, LHA, CPIO | No | Yes |
+| Zstandard (`.zst`, `.tar.zst`) | No | Yes |
+| ZIPs with a password | No | Yes, if you give it the password |
+| RARs and 7z files with a password | No | No |
+| Search inside archives, and archives inside those | No | Yes |
+| Extract files | Yes | No, it only reads |
+| Make ZIPs | Yes | No |
 
 | Dark | Light |
 | --- | --- |
@@ -40,12 +54,12 @@ C connects them and adds what Blood doesn't have yet, such as drag and drop, loc
 Names inside an archive can't climb out of the folder you extract to. Links are left out, and it tells you when it
 does that. Files from a downloaded archive keep Windows' "this came from the internet" mark.
 
-## What it doesn't do
+## What the app doesn't do
 
 - Open archives with passwords, make RAR files, or repair broken ones.
 - Add itself to the right-click menu in Explorer.
 - Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
-- Open Zstandard archives, or CAB and ISO files. They wouldn't have fitted on the floppy.
+- Open ISO, CAB or Zstandard files. They wouldn't have fitted on the floppy, but [BloodRawr for AI](mcp/README.md) opens them.
 
 ## Build it
 
