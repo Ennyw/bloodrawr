@@ -284,7 +284,7 @@ pub fn archives(s: App) -> Vec<str> {
         if !s.picked[i] || s.rows[i].up { continue }
         if s.rows[i].dir || !is_archive(s.rows[i].name) { return [] }
         let stem = stem_of(s.rows[i].name)
-        let split = "$stem${ending(s.rows[i].name)}" != s.rows[i].name
+        let split = stem.len() + ending(s.rows[i].name).len() < s.rows[i].name.len()
         if split && seen.lookup(stem).is_some() { continue }
         if split { seen.insert(stem, true) }
         out.push(s.rows[i].path.clone())

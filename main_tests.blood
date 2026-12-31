@@ -157,6 +157,38 @@ priv fn cpio_of(names: [str]) -> Vec<u8> {
     [b for b in out.view_of()]
 }
 
+test "only numbered RAR parts count as one picked archive" {
+    let s = new_app()
+    for name in ["Trip.PART01.RAR", "Trip.PART02.RAR", "Trip.ZIP", "Trip.TAR", "Trip.part1.zip", "Trip.part2.zip"] {
+        s.rows.push(Row { name: name.clone(), path: name.clone(), size: 1, dir: false })
+        s.picked.push(true)
+    }
+    assert archives(s) == ["Trip.PART01.RAR", "Trip.ZIP", "Trip.TAR", "Trip.part1.zip", "Trip.part2.zip"]
+    assert stem_of("Trip.part1.zip") == "Trip.part1"
+    assert stem_of("Trip.part123456.rar") == "Trip.part123456"
+    assert stem_of("星際123.rar") == "星際123"
+}
+
+test "extract both archives when their names differ only in the extension" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write("$home/Trip.CPIO", cpio_of(["one.txt"]))?
+        std.sys.Fs.write("$home/Trip.TAR", tar_of(["two.txt"]))?
+        let s = new_app()
+        go(mut s, home)
+        s.picked[row_of(s, "Trip.CPIO")] = true
+        s.picked[row_of(s, "Trip.TAR")] = true
+        let more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted 2 archives" && !s.trouble
+        assert std.sys.Fs.read_text("$home/Trip/one.txt")? == "hi"
+        assert std.sys.Fs.read_text("$home/Trip (2)/two.txt")? == "hi"
+    }
+}
+
 test "opens the other kinds, and says when it can't" {
     provide { std.sys.Host, Native } {
         let td = std.r#test.TempDir.with_prefix("rawr")?
