@@ -173,7 +173,9 @@ pub fn free_path(folder: str, stem: str, end: str) -> str needs { Native } {
 
 /// An archive's name without its ending or volume number, which names the folder it unpacks to.
 pub fn stem_of(name: str) -> str {
-    let stem = whole(name[0..name.len() - ending(name).len()].clone())
+    let suffix = ending(name)
+    let base = name[0..name.len() - suffix.len()].clone()
+    let stem = if suffix == ".rar" { whole(base) } else { move base }
     if stem == "" { "Unpacked" } else { stem }
 }
 
@@ -181,7 +183,8 @@ pub fn stem_of(name: str) -> str {
 pub fn whole(stem: str) -> str {
     let end = stem.len()
     while end > 0 && stem.byte(end - 1) >= '0' && stem.byte(end - 1) <= '9' { end -= 1 }
-    if end == stem.len() || end <= 5 || lower(stem[end - 5..end].clone()) != ".part" { return stem.clone() }
+    if end == stem.len() || stem.len() - end > 5 || end <= 5 { return stem.clone() }
+    if stem.byte(end - 5) != '.' || lower(stem[end - 5..end].clone()) != ".part" { return stem.clone() }
     stem[0..end - 5].clone()
 }
 
