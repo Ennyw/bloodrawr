@@ -103,10 +103,10 @@ test "browse, zip, look inside, pick, extract, test and find" {
         run(mut s, more)
         assert s.status == "Made Trip.zip" && !s.trouble
         // The new ZIP is in the list, already picked, so one more press unpacks it.
-        assert s.picked[row_of(s, "Trip.zip")] && archives(s) == ["$home/Trip.zip"]
+        assert s.picked[row_of(s, "Trip.zip")] && archives(s) == [join(home, "Trip.zip")]
         more = open_row(mut s, row_of(s, "Trip.zip"))
         run(mut s, more)
-        assert place(s) == "$home/Trip.zip"
+        assert place(s) == join(home, "Trip.zip")
         let _ = open_row(mut s, row_of(s, "Trip"))
         assert row_of(s, "day one") == 1 && row_of(s, "nothing yet") == 2 && row_of(s, "plan.txt") == 3
         more = check(mut s)
