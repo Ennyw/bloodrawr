@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How an archive can repair itself | BloodRawr</title>
+<meta name="description" content="What happens inside a .rawr file when part of it breaks: checksums, Reed-Solomon repair data, how much damage it survives, and when it can’t be saved.">
+<link rel="canonical" href="https://ennyw.github.io/bloodrawr/how-it-heals/">
+<meta name="theme-color" content="#d8152a">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="BloodRawr">
+<meta property="og:title" content="How an archive can repair itself | BloodRawr">
+<meta property="og:description" content="What happens inside a .rawr file when part of it breaks: checksums, Reed-Solomon repair data, how much damage it survives, and when it can’t be saved.">
+<meta property="og:url" content="https://ennyw.github.io/bloodrawr/how-it-heals/">
+<meta property="og:image" content="https://ennyw.github.io/bloodrawr/a/card.png">
+<meta property="og:image:width" content="1280"><meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="A big red mouth with bored eyes. Inside it: BloodRawr, archives that heal themselves">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:creator" content="@El_Stradamus">
+<link rel="icon" href="../a/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../a/touch.png">
+<link rel="preload" href="../a/display.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../a/s.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Article", "headline": "How an archive can repair itself", "description": "What happens inside a .rawr file when part of it breaks: checksums, Reed-Solomon repair data, how much damage it survives, and when it can’t be saved.", "datePublished": "2027-01-02", "author": {"@type": "Person", "name": "EL", "url": "https://x.com/El_Stradamus"}, "image": "https://ennyw.github.io/bloodrawr/a/card.png", "mainEntityOfPage": "https://ennyw.github.io/bloodrawr/how-it-heals/"}</script>
+</head>
+<body>
+<header class="face"><div class="wrap top">
+<a class="name" href="../">BloodRawr</a>
+<div class="eyes" aria-hidden="true"><div class="eye"><i></i></div><div class="eye"><i></i></div></div>
+<nav aria-label="Main"><a class="wide" href="../how-it-heals/">How it heals</a><a href="https://github.com/Ennyw/bloodrawr">GitHub</a></nav>
+</div></header>
+<main class="wrap"><article><h1>How an archive can repair itself</h1>
+<p class="by">By <a href="https://x.com/El_Stradamus">EL</a>, who makes BloodRawr</p>
+<p>You wait an hour for a big download, open it, and get “the archive is corrupt”. Often only a tiny part is wrong. But in many archives each piece depends on the ones before it, so a few bad bytes can take a lot of files with them.</p>
+<p>BloodRawr makes a kind of archive called <code>.rawr</code> that carries enough extra to fix itself. Here’s how, and where it stops working.</p>
+<h2>First, find the damage</h2>
+<p>When you make a .rawr, the finished file is cut into small slices. Each slice gets a checksum, which is a short number worked out from its bytes. Change any part of the slice and the number stops matching.</p>
+<p>So when something goes wrong, BloodRawr doesn’t just know that the file is broken. It knows which slices are. The list of checksums is stored three times, in case the damage lands on that.</p>
+<h2>Then work out what was there</h2>
+<p>Imagine you have three numbers, 4, 7 and 2, and you also write down their total, 13. If someone rubs out the 7, you can get it back: 13 take away 4 and 2.</p>
+<p>That’s one spare, and it can replace any one missing number. Reed-Solomon codes do the same with more than one. With seven spares you can lose any seven slices of a group, and it doesn’t matter which seven. It’s the maths that lets a scratched CD keep playing.</p>
+<p>A .rawr deals its slices into groups of up to 128, like dealing cards. Slices next to each other in the file go to different groups, so one long scratch takes a little from every group instead of wiping one out.</p>
+<h2>Why 5%?</h2>
+<p>It’s a trade. More spares fix more damage, but every file gets bigger, even the ones that never break. Most damage is small, so 5% covers a lot without costing much. Files under 4 MB get 10%, because one bad spot takes out a bigger share of them.</p>
+<h2>When it can’t be saved</h2>
+<p>One big hole is the easy case. A slowly dying USB stick is the hard one, because it goes bad in lots of small places, and one bad spot spoils its whole slice.</p>
+<p>This is from a simulation of the format, with bad spots scattered at random through files of 100 MB and up:</p>
+<table><thead><tr><th scope="col">Separate bad spots</th><th scope="col">Chance of a full repair</th></tr></thead><tbody>
+<tr><th scope="row">100</th><td>About 100%</td></tr><tr><th scope="row">150</th><td>99% or better</td></tr><tr><th scope="row">200</th><td>93 to 98%</td></tr><tr><th scope="row">300</th><td>30 to 73%</td></tr><tr><th scope="row">400</th><td>Under 20%</td></tr></tbody></table>
+<p>So 400 tiny faults can beat it, even if they add up to far less than 5% of the file. Making that better is next on the list.</p>
+<p>It also can’t help if half the download is missing, or if a piece has been cut out of the middle so that everything after it has moved.</p>
+<p>When it can’t heal a file it says so, and gets out whatever is still good. It checks every repair against the checksums, so it doesn’t hand you a bad one and call it fixed.</p>
+<h2>Is this new?</h2>
+<p>The maths isn’t. WinRAR has recovery records, and PAR2 files have done this since the early 2000s. But in WinRAR you have to tick a box, and PAR2 means extra files and another program. In a .rawr it’s always on and always inside.</p>
+<p>It’s also a normal 7z underneath, with the repair data tucked into a gap that other programs skip. Rename it to <code>.7z</code> and 7-Zip opens it. <a href="https://github.com/Ennyw/bloodrawr/blob/main/rawr/FORMAT.md">The whole format is written up</a> for anyone who wants to support it.</p>
+<h2>Please still keep backups</h2>
+<p>A .rawr buys you time. If one starts needing repairs, copy everything off that disk and throw the disk away.</p>
+<p>You can <a href="../">break one yourself on the front page</a>. It uses the same maths, running in your browser. Or <a href="https://github.com/Ennyw/bloodrawr">get BloodRawr on GitHub</a>. It’s free.</p>
+</article></main>
+<footer class="end"><svg class="teeth jaw up" viewBox="0 0 1280 64" preserveAspectRatio="none" aria-hidden="true"><path d="M3.4 0h78.5v18a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM88.7 0h78.5v30a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM174.1 0h78.5v24a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM259.4 0h78.5v48a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM344.7 0h78.5v22a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM430.1 0h78.5v34a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM515.4 0h78.5v28a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM600.7 0h78.5v20a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM686.1 0h78.5v32a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM771.4 0h78.5v25a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM856.7 0h78.5v48a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM942.1 0h78.5v22a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM1027.4 0h78.5v36a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM1112.7 0h78.5v29a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12zM1198.1 0h78.5v19a12 12 0 0 1-12 12h-54.5a12 12 0 0 1-12-12z"/></svg><svg class="teeth jaw down" viewBox="0 0 1280 64" preserveAspectRatio="none" aria-hidden="true"><path d="M3.4 64h78.5v-18a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM88.7 64h78.5v-30a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM174.1 64h78.5v-24a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM259.4 64h78.5v-48a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM344.7 64h78.5v-22a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM430.1 64h78.5v-34a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM515.4 64h78.5v-28a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM600.7 64h78.5v-20a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM686.1 64h78.5v-32a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM771.4 64h78.5v-25a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM856.7 64h78.5v-48a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM942.1 64h78.5v-22a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM1027.4 64h78.5v-36a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM1112.7 64h78.5v-29a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12zM1198.1 64h78.5v-19a12 12 0 0 0-12-12h-54.5a12 12 0 0 0-12 12z"/></svg>
+<div class="face"><div class="wrap"><div class="row"><h2>Free, and it has teeth.</h2><a class="btn" href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe">Download for Windows</a></div>
+<p>BloodRawr is open source under the MIT licence, and written in <a href="https://github.com/anomalyco/blood">Blood</a>. The code, the Linux version and older releases are <a href="https://github.com/Ennyw/bloodrawr">on GitHub</a>, where a star helps other people find it. It isn’t made by, connected to or approved by win.rar GmbH.</p></div></div></footer>
+</body>
+</html>
