@@ -108,7 +108,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
         v.col("fangs", spot(0.0, lip - 1.0, wide, TEETH)) { mut v => v.canvas_static("t", ui.Size { w: wide, h: TEETH }) { mut g => teeth(mut g, wide, true, c.edge) } }
         v.col("molars", spot(0.0, chin - TEETH + 1.0, wide, TEETH)) { mut v => v.canvas_static("t", ui.Size { w: wide, h: TEETH }) { mut g => teeth(mut g, wide, false, c.edge) } }
         eyes(s, mut v, wide, bite)
-        bar(s, mut v)
+        bar(s, mut v, wide < 820.0)
         speak(s, mut v, wide, shut)
         jaw(s, mut v, wide, high, shut)
         match s.sheet {
@@ -177,8 +177,8 @@ priv fn eyes(s: App, mut v: ui.View<Msg>, wide: f32, bite: f32) {
 
 // ------------------------------------------------------------------ the top jaw: what it's doing
 
-priv fn bar(s: App, mut v: ui.View<Msg>) {
-    v.row("tools", spot(EDGE, 8.0, 520.0, 32.0)) { mut v =>
+priv fn bar(s: App, mut v: ui.View<Msg>, small: bool) {
+    v.row("tools", spot(EDGE, 8.0, 660.0, 32.0)) { mut v =>
         v.row("in", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 2.0 }) { mut v =>
             v.text("t", "BloodRawr", v.style(firm(0xFFFFFF, 15.0)))
             v.spacer("s", .Fixed(14.0), .Fixed(1.0))
@@ -188,6 +188,7 @@ priv fn bar(s: App, mut v: ui.View<Msg>) {
             link(mut v, "Test", still, .Test)
             link(mut v, "Info", still, .Info)
             link(mut v, if s.dark { "Lights on" } else { "Lights off" }, false, .Theme)
+            if s.menu < 2 && !small { link(mut v, if s.menu == 1 { "Leave right-click menu" } else { "Add to right-click menu" }, still, .Menu) }
         }
     }
 }

@@ -17,7 +17,7 @@ pub enum Msg {
     Slide { permille: u64, page: u64 }
     Sort { by: Column }
     Find { text: str }
-    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial
+    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu
 }
 
 pub enum Sheet { None, Nag, Info }
@@ -70,6 +70,12 @@ pub struct App {
     /// Ticks since the job began, which is what the jaws chew to, and how many bites are left once it's over.
     pub beat: u64 = 0
     pub gulp: u64 = 0
+    /// Here for one job from Explorer's right-click menu: the window goes when it's done.
+    pub quick: bool = false
+    /// Unpacks beside the archive instead of into a new folder.
+    pub beside: bool = false
+    /// Whether it's in that menu: 0 no, 1 yes, 2 there isn't one.
+    pub menu: u32 = 2
     /// Whether a tick is on its way.
     pub ticking: bool = false
     /// Holds the jaws still for a picture, 0 open to 1 shut.
@@ -312,7 +318,7 @@ pub fn unpack(mut s: App) -> bool needs { Native } {
 }
 
 priv fn unpack_one(mut s: App, path: str, wanted: Vec<str>) -> bool needs { Native } {
-    let into = free_path(folder_of(path), stem_of(leaf(path)), "")
+    let into = if s.beside { folder_of(path) } else { free_path(folder_of(path), stem_of(leaf(path)), "") }
     let going = start(.Extract, path, into, wanted)
     begin(mut s, going, .Unpack { into: into }, if s.left.is_empty() { "Draining it..." } else { "Draining it, ${s.left.len()} to go..." })
 }
@@ -366,7 +372,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
                 let next = s.left.pop() ?? ""
                 return unpack_one(mut s, next, [])
             }
-            finished(mut s, if s.through > 1 { "Extracted ${s.through} archives" } else { "Extracted to ${leaf(into)}" }, into)
+            finished(mut s, if s.through > 1 { "Extracted ${s.through} archives" } else { if s.beside { "Extracted it here" } else { "Extracted to ${leaf(into)}" } }, into)
         }
     }
     false
@@ -426,6 +432,42 @@ pub fn on(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
     if !more || s.ticking { return false }
     s.ticking = true
     true
+}
+
+/// Whether it has done what it came for and can go. Trouble keeps it here, to say what went wrong.
+pub fn finished_errand(s: App) -> bool { s.quick && !busy(s) && s.gulp == 0 && !s.trouble && s.status != "" }
+
+/// A job from the right-click menu: `?here`, `?folder` or `?zip`, then the files.
+pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
+    if busy(s) { return false }
+    s.quick = true
+    s.sheet = .None
+    // Every part of a split archive picked is still one archive.
+    let paths: Vec<str> = []
+    let seen = Map.new<str, bool>()
+    for i in 1..got.len() {
+        let name = leaf(got[i])
+        let stem = stem_of(name)
+        if got[0] != "?zip" && stem.len() + ending(name).len() < name.len() {
+            if seen.lookup(stem).is_some() { continue }
+            seen.insert(stem, true)
+        }
+        paths.push(got[i].clone())
+    }
+    if paths.is_empty() { complain(mut s, "Nothing to do. My favourite."); return false }
+    go(mut s, folder_of(paths[0]))
+    if got[0] == "?zip" { return pack(mut s, paths) }
+    s.beside = got[0] == "?here"
+    s.through = 0
+    s.left = []
+    for i in 1..paths.len() { s.left.push(paths[paths.len() - i].clone()) }
+    unpack_one(mut s, paths[0], [])
+}
+
+/// What the right-click menu starts it with, as the first line of an errand.
+priv fn errand_of(args: Vec<str>) -> str {
+    if args.len() < 2 { return "" }
+    match args[0] { "--unzip-here" => "?here", "--unzip" => "?folder", "--zip" => "?zip", _ => "" }
 }
 
 /// Everything the window can ask for. True when there is a job with steps to run.
@@ -488,6 +530,7 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             let got = take_drop()
             if got.is_empty() { return false }
             if got[0] == "!" { complain(mut s, "No file picker here. Pick something in the list, then Add."); return false }
+            if got[0].starts_with("?") { return errand(mut s, got) }
             if got[0] != "+" { return receive(mut s, got) }
             if busy(s) || got.len() < 2 { return false }
             return pack(mut s, [got[i].clone() for i in 1..got.len()])
@@ -501,6 +544,10 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
         .Close => s.sheet = .None
+        .Menu => {
+            s.menu = Native.menu(if s.menu == 1 { 0 } else { 1 })
+            say(mut s, if s.menu == 1 { "Right-click any file in Windows and I'll be there" } else { "I've left the right-click menu" })
+        }
         .Trial => { s.refused = false; s.joke += 1; s.sheet = .Nag }
         .Escape => if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
     }
@@ -529,6 +576,8 @@ pub extern service Native {
     fn choose(@ptr dir: [u8], n: std.ffi.CSize) = "blood_rawr_choose";
     fn show(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_show";
     fn drives() -> u32 = "blood_rawr_drives";
+    fn menu(want: u32) -> u32 = "blood_rawr_menu";
+    fn gather(@ptr text: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_gather";
     fn zone(unix_seconds: i64) -> i64 = "blood_rawr_zone";
 }
 
@@ -558,6 +607,7 @@ priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
     if after(args, "--pick") is .Some(list) {
         for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
     }
+    if args.contains("--menu") { s.menu = 0 }
     if after(args, "--bite") is .Some(b) { s.bite = .Some((str.parse_u64(b) ?? 0).to_f32() / 100.0) }
     if after(args, "--beat") is .Some(b) { s.beat = str.parse_u64(b) ?? 0 }
     if after(args, "--at") is .Some(n) { s.job = .Unpack { into: "" }; s.done = (str.parse_u64(n) ?? 50).to_f32() / 100.0; say(mut s, "Draining it...") }
@@ -578,11 +628,21 @@ pub fn main() -> u8 {
         go(mut s, first_folder())
         // Files dropped on the icon, or `Open with`, come back as `.Dropped` once there's a window.
         let args = std.os.args()
-        let posed = pose(mut s, args)
-        let given = if posed { "\n" } else { "${std.text.join(args, "\n")}\n" }
+        let errand = errand_of(args)
+        let given = "${std.text.join(args, "\n")}\n"
+        if errand != "" {
+            given = "$errand${given[args[0].len()..given.len()]}"
+            if Native.gather(std.bytes.of_str(given), size_of(given)) == 0 { return 0 }
+            s.quick = true
+            s.sheet = .None
+            given = ""
+        } else if pose(mut s, args) { given = "\n" }
+        s.menu = if s.menu == 2 { Native.menu(2) } else { s.menu }
         Native.start(std.bytes.of_str(given), size_of(given))
-        let code = ui.app.run("BloodRawr", 1000.0, 700.0, move s, draw) { mut s, move msg, mut cmds =>
+        let (w, h) = if errand != "" { (640.0f32, 480.0f32) } else { (1000.0f32, 700.0f32) }
+        let code = ui.app.run("BloodRawr", w, h, move s, draw) { mut s, move msg, mut cmds =>
             if on(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
+            if finished_errand(s) { cmds.quit() }
         }
         // Closing the window stops a job, and gives it a moment to tidy up.
         Native.stop()

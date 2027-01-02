@@ -234,6 +234,8 @@ static void *listen_for_drops(void *none) {
 #endif
 
 // `text` holds the files the app was started with, a line each.
+// The first line is the name of a job, not a file.
+static int named;
 void blood_rawr_start(const uint8_t *text, size_t len) {
     // GNOME on Wayland leaves title bars to the app, and this one hasn't got any. Through X11 it draws one.
     const char *desk = getenv("XDG_CURRENT_DESKTOP"), *show = getenv("DISPLAY"), *way;
@@ -253,7 +255,7 @@ void blood_rawr_start(const uint8_t *text, size_t len) {
             char *more = realloc(out, cap += h + 2);
             if (!more) break;
             out = more;
-            if (line[0] != '/' && h) { memcpy(out + n, here, h); n += h; out[n++] = '/'; }
+            if (line[0] != '/' && h && !(named && !at)) { memcpy(out + n, here, h); n += h; out[n++] = '/'; }
             memcpy(out + n, line, w); n += w;
             out[n++] = '\n';
         }
@@ -410,3 +412,7 @@ uint32_t blood_rawr_light(uint32_t want) {
     if (f) fclose(f);
     return c == 'l';
 }
+
+// Explorer's menu is a Windows thing. Here one program already gets every file at once, so there's nobody to wait for.
+uint32_t blood_rawr_menu(uint32_t want) { (void)want; return 2; }
+uint32_t blood_rawr_gather(const uint8_t *text, size_t len) { named = 1; blood_rawr_start(text, len); return 1; }

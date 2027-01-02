@@ -270,3 +270,42 @@ test "it chews once per job, and stops" {
         assert !on(mut s, .Step) && s.gulp == 0 && !s.ticking
     }
 }
+
+test "jobs from the right-click menu" {
+    provide { std.sys.Host, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("$home/day one")?
+        std.sys.Fs.write("$home/a.tar", tar_of(["notes.txt", "fresh.txt"]))?
+        std.sys.Fs.write("$home/b.tar", tar_of(["notes.txt"]))?
+        std.sys.write_text("$home/notes.txt", "mine")?
+        // Here means here, and what was there stays as it was.
+        let s = new_app()
+        let more = errand(mut s, ["?here", "$home/a.tar", "$home/b.tar"])
+        assert !finished_errand(s)
+        run(mut s, more)
+        assert s.status == "Extracted 2 archives" && !s.trouble
+        assert std.sys.Fs.read_text("$home/notes.txt")? == "mine"
+        assert std.sys.Fs.read_text("$home/fresh.txt")? == "hi" && std.sys.Fs.read_text("$home/notes (2).txt")? == "hi" && std.sys.Fs.read_text("$home/notes (3).txt")? == "hi"
+        // It has a last bite, then it can go.
+        s.gulp = 0
+        assert finished_errand(s)
+        // A new folder otherwise.
+        s = new_app()
+        more = errand(mut s, ["?folder", "$home/a.tar"])
+        run(mut s, more)
+        assert std.sys.Fs.read_text("$home/a/fresh.txt")? == "hi"
+        s = new_app()
+        more = errand(mut s, ["?zip", "$home/notes.txt", "$home/day one"])
+        run(mut s, more)
+        assert at_path("$home/Archive.zip") == 1
+        // One it can't open leaves the folder alone, and the window up to say so.
+        std.sys.write_text("$home/bad.zip", "not a zip")?
+        s = new_app()
+        more = errand(mut s, ["?here", "$home/bad.zip"])
+        run(mut s, more)
+        s.gulp = 0
+        assert s.trouble && !finished_errand(s) && at_path("$home/notes.txt") == 1
+    }
+}

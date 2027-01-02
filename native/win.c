@@ -153,3 +153,123 @@ uint32_t blood_rawr_light(uint32_t want) {
     else if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\BloodRawr", L"Light", RRF_RT_REG_DWORD, NULL, &on, &n)) on = 0;
     return on;
 }
+
+// ------------------------------------------------------------------ Explorer's right-click menu
+// The menu's shape, and waiting for the other files, are M2AF's work:
+// https://github.com/Ennyw/bloodrawr/pull/4
+
+static const WCHAR *FILES = L"Software\\Classes\\*\\shell\\BloodRawr", *FOLDERS = L"Software\\Classes\\Directory\\shell\\BloodRawr";
+static const WCHAR *ENDINGS[] = {L".zip", L".rar", L".7z", L".tar", L".gz", L".tgz", L".xz", L".txz", L".bz2", L".tbz2", L".zst", L".tzst",
+                                 L".iso", L".cab", L".deb", L".lha", L".lzh", L".cpio", L".ar", L".jar", L".001", L".z"};
+
+static int put(const WCHAR *key, const WCHAR *name, const WCHAR *value) {
+    return RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof(WCHAR))) == ERROR_SUCCESS;
+}
+
+static int put_choice(const WCHAR *menu, const WCHAR *key, const WCHAR *label, const WCHAR *only, const WCHAR *exe, const WCHAR *flag) {
+    WCHAR at[256], inner[280], command[MAX_PATH + 64];
+    wcscpy(at, menu); wcscat(at, L"\\shell\\"); wcscat(at, key);
+    wcscpy(inner, at); wcscat(inner, L"\\command");
+    wcscpy(command, L"\""); wcscat(command, exe); wcscat(command, L"\" "); wcscat(command, flag); wcscat(command, L" \"%1\"");
+    return put(at, L"MUIVerb", label) && put(at, L"MultiSelectModel", L"Player") && (!only || put(at, L"AppliesTo", only)) && put(inner, NULL, command);
+}
+
+static int put_menu(const WCHAR *menu, const WCHAR *exe) {
+    WCHAR icon[MAX_PATH + 8];
+    wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
+    return put(menu, L"MUIVerb", L"BloodRawr") && put(menu, L"Icon", icon) && put(menu, L"SubCommands", L"")
+        && put_choice(menu, L"3zip", L"Add to a ZIP", NULL, exe, L"--zip");
+}
+
+static void menu_off(void) {
+    RegDeleteTreeW(HKEY_CURRENT_USER, FILES);
+    RegDeleteTreeW(HKEY_CURRENT_USER, FOLDERS);
+}
+
+static int menu_on(const WCHAR *exe) {
+    WCHAR only[1400] = L"";
+    for (size_t i = 0; i < sizeof ENDINGS / sizeof *ENDINGS; i++) {
+        if (i) wcscat(only, L" OR ");
+        wcscat(only, L"System.FileExtension:=\""); wcscat(only, ENDINGS[i]); wcscat(only, L"\"");
+    }
+    menu_off();
+    int ok = put_menu(FILES, exe) && put_menu(FOLDERS, exe)
+        && put_choice(FILES, L"1here", L"Unzip here", only, exe, L"--unzip-here")
+        && put_choice(FILES, L"2folder", L"Unzip to a new folder", only, exe, L"--unzip");
+    if (!ok) menu_off();
+    return ok;
+}
+
+// Puts BloodRawr in the right-click menu with 1, takes it out with 0, and anything else just asks. Only for this
+// person, and only ever because they pressed the button.
+uint32_t blood_rawr_menu(uint32_t want) {
+    WCHAR exe[MAX_PATH], icon[MAX_PATH + 8], now[MAX_PATH + 8];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH), size = sizeof now;
+    if (!n || n >= MAX_PATH) return 2;
+    int there = RegGetValueW(HKEY_CURRENT_USER, FILES, L"Icon", RRF_RT_REG_SZ, NULL, now, &size) == ERROR_SUCCESS;
+    wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
+    // It's only a download, so it gets moved about. The menu follows it.
+    if (want > 1 && (!there || !_wcsicmp(icon, now))) return there;
+    if (want) there = menu_on(exe); else { menu_off(); there = 0; }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    return there;
+}
+
+static char *heap;
+static size_t heaped;
+static ULONGLONG last;
+
+static int add(const char *text, size_t len) {
+    char *grown = heap ? HeapReAlloc(GetProcessHeap(), 0, heap, heaped + len) : HeapAlloc(GetProcessHeap(), 0, len);
+    if (!grown) return 0;
+    memcpy(grown + heaped, text, len);
+    heap = grown;
+    heaped += len;
+    last = GetTickCount64();
+    return 1;
+}
+
+static LRESULT CALLBACK collector(HWND w, UINT m, WPARAM a, LPARAM b) {
+    if (m == WM_COPYDATA) {
+        COPYDATASTRUCT *d = (COPYDATASTRUCT *)b;
+        return d->cbData && d->cbData < 65536 && add(d->lpData, d->cbData);
+    }
+    return DefWindowProcW(w, m, a, b);
+}
+
+// Explorer starts a BloodRawr for every file picked. The first one waits a moment for the rest, and they hand theirs over.
+// `text` is the job, such as `?zip`, then a path, a line each. 0 when somebody else has it, 1 when it's ready to collect with take_drop.
+uint32_t blood_rawr_gather(const uint8_t *text, size_t len) {
+    WCHAR name[64] = L"BloodRawr.";
+    size_t at = 10, head = 0;
+    while (head < len && text[head] != '\n') { if (at < 62) name[at++] = text[head] == '?' ? L'-' : text[head]; head++; }
+    name[at] = 0;
+    if (head < len) head++;
+    HANDLE one = CreateMutexW(NULL, FALSE, name);
+    for (int tries = 0; one; tries++) {
+        DWORD got = WaitForSingleObject(one, tries ? 20 : 0);
+        if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) break;
+        HWND other = FindWindowExW(HWND_MESSAGE, NULL, name, NULL);
+        COPYDATASTRUCT d = {0, (DWORD)(len - head), (void *)(text + head)};
+        DWORD_PTR took = 0;
+        if (other && SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&d, SMTO_ABORTIFHUNG, 2000, &took) && took) { CloseHandle(one); return 0; }
+        if (tries > 200) { CloseHandle(one); one = NULL; }
+    }
+    add((const char *)text, len);
+    if (one) {
+        WNDCLASSW c = {.lpfnWndProc = collector, .hInstance = GetModuleHandleW(NULL), .lpszClassName = name};
+        RegisterClassW(&c);
+        HWND w = CreateWindowExW(0, name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, c.hInstance, NULL);
+        while (w && GetTickCount64() - last < 400) {
+            MSG m;
+            MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+            while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+        }
+        if (w) DestroyWindow(w);
+        ReleaseMutex(one);
+        CloseHandle(one);
+    }
+    paths = heap;
+    used = heaped;
+    return 1;
+}

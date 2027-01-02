@@ -37,6 +37,8 @@ static struct {
     uint32_t skipped;
     // The size of the archive, every volume of it.
     int64_t packed;
+    // Whether `into` is a folder this job made, rather than one that was there.
+    int made_into;
     char why[512];
 #ifdef _WIN32
     HANDLE thread;
@@ -482,9 +484,16 @@ static FILE *fresh_file(const char *full, pc **out) {
     return f;
 }
 
+// How much of `into` goes before the slash. Only a root such as `C:/` comes with one of its own.
+static size_t into_len(void) {
+    size_t n = strlen(job.into);
+    while (n && job.into[n - 1] == '/') n--;
+    return n;
+}
+
 // `into` and a safe version of `name`, with room to spare. NULL when there's no safe version.
 static char *place_for(const char *name) {
-    size_t base = strlen(job.into);
+    size_t base = into_len();
     char *full = malloc(base + strlen(name) * 2 + 3);
     if (!full) return NULL;
     memcpy(full, job.into, base);
@@ -508,7 +517,7 @@ static int unpack(struct archive *a, struct archive_entry *e, const char *name, 
     // The file it copies may not have been asked for.
     if (twin && !source) job.skipped++;
     else if (full) {
-        if (!make_dirs(full, strlen(job.into), dir)) { blame("mkdir", NULL); ok = 0; }
+        if (!make_dirs(full, into_len(), dir)) { blame("mkdir", NULL); ok = 0; }
         else if (!dir && !(f = fresh_file(full, &out))) { blame("write", name); ok = 0; }
     }
     if (f) {
@@ -538,7 +547,11 @@ static int read_job(void) {
     job.packed = all;
     if (job.kind == EXTRACT) {
         pc *p = native(job.into);
-        int made = p && make_dir(p);
+        int64_t size = 0, when = 0;
+        int dir = 0;
+        int there = p && look(p, &size, &when, &dir) && dir;
+        int made = there || (p && make_dir(p));
+        job.made_into = made && !there;
         free(p);
         if (!made) { blame("mkdir", NULL); archive_read_free(a); return 0; }
     }
@@ -715,7 +728,7 @@ static void *work(void *unused)
 {
     (void)unused;
     int ok = job.kind == PACK ? pack_job() : read_job();
-    if (!ok && job.kind == EXTRACT) {
+    if (!ok && job.kind == EXTRACT && job.made_into) {
         // Goes only when nothing was put in it.
         pc *p = native(job.into);
         if (p) drop_empty_dir(p);
@@ -760,7 +773,7 @@ uint32_t blood_rawr_work(uint32_t kind, const uint8_t *path, size_t path_n, cons
     if (!job.path || !job.into || !job.names) return 0;
     for (char *p = job.path; *p; p++) if (*p == '\\') *p = '/';
     for (char *p = job.into; *p; p++) if (*p == '\\') *p = '/';
-    job.state = BUSY; job.stop = 0; job.permille = 0; job.skipped = 0; job.why[0] = 0;
+    job.state = BUSY; job.stop = 0; job.permille = 0; job.skipped = 0; job.made_into = 0; job.why[0] = 0;
 #ifdef _WIN32
     job.thread = CreateThread(NULL, 4 << 20, work, NULL, 0, NULL);
     job.running = job.thread != NULL;
