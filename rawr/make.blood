@@ -1,0 +1,379 @@
+/// Making one. Underneath it's a 7z: streams of LZMA2, locked if you like, then a list of what's in them. Anything that
+/// opens a 7z opens this. What makes it a `.rawr` is the gap before the last few bytes, and what's in there.
+namespace rawr
+
+const BLOCK: u64 = 16777216
+/// Files share a stream up to this much. Lose one stream, and only the files in it are gone.
+const STREAM: u64 = 67108864
+
+pub struct Item { pub path: str, pub name: str, pub dir: bool, pub size: u64, pub when: i64, pub program: bool }
+
+@derive(Show)
+pub enum Snag { Nothing, Full, Read { name: str }, Write, Random, Stopped }
+
+/// Something to make one from.
+pub struct Order { pub out: str, pub items: Vec<Item>, pub password: str = "", pub percent: u64 = 5, pub effort: Effort = Effort {} }
+
+struct Stream { first: u64, count: u64, whole: u64, squeezed: u64, packed: u64, code: bool, iv: Vec<u8> }
+struct Lump { stream: u64, data: Vec<u8>, last: bool }
+
+/// Follows a path down to everything in it, apart from `out`, which is the one being made. Links are left out, and counted.
+pub fn gather(path: str, name: str, out: str, mut items: Vec<Item>, mut links: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    match st.kind {
+        .Dir => {
+            items.push(Item { path: path.clone(), name: name.clone(), dir: true, size: 0, when: st.modified.ns, program: false })
+            let list = std.sys.Fs.list(path)?
+            list.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> std.Ordering => a.name.cmp(b.name) }
+            for e in list { if e.name != "." && e.name != ".." { gather(std.path.join(path, e.name), "$name/${e.name}", out, mut items, mut links)? } }
+        }
+        .File => if path != out { items.push(Item { path: path.clone(), name: name.clone(), dir: false, size: st.len, when: st.modified.ns, program: st.mode & 0x49 != 0 }) }
+        _ => links += 1
+    }
+}
+
+priv fn ending_of(name: str) -> str {
+    let b: [u8] = name
+    let at = b.len()
+    while at > 0 {
+        at -= 1
+        if b[at] == '/' { return "" }
+        if b[at] == '.' { let e = std.bytes.Bytes.new(); for c in b[at..] { e.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }; return e.to_str() ?? "" }
+    }
+    ""
+}
+/// Whether it's likely to be machine code, which squeezes better with its jumps straightened out.
+priv fn is_code(name: str) -> bool {
+    match ending_of(name) { ".exe" | ".dll" | ".so" | ".sys" | ".ocx" | ".node" | ".pyd" | ".drv" | ".efi" => true, _ => false }
+}
+
+priv fn put_num(mut o: Vec<u8>, v: u64) {
+    let first: u64 = 0
+    let mask: u64 = 0x80
+    let n: u64 = 0
+    while n < 8 {
+        if v < 1u64 << (7 * (n + 1)) { first = first | (v >> (8 * n)); break }
+        first = first | mask
+        mask = mask >> 1
+        n += 1
+    }
+    o.push(first.to_u8())
+    for i in 0..n { o.push(((v >> (8 * i)) & 255).to_u8()) }
+}
+
+/// Straightens out the jumps in x86 code: each is made to say where it lands, not how far it goes. The same one that 7-Zip
+/// has always used. Returns how much is done; the last few bytes wait for what follows.
+@overflow(wrap)
+pub fn straighten(mut data: Vec<u8>, from: u64, ip: u32, mut mask: u32, make: bool) -> u64 {
+    let size = data.len()
+    if size < from + 5 { return from }
+    let limit = size - 4
+    let at = from
+    let pc = ip + 5
+    mask = mask & 7
+    while true {
+        let p = at
+        while p < limit && (data[p] & 0xfe) != 0xe8 { p += 1 }
+        let d = p - at
+        at = p
+        if p >= limit {
+            mask = if d > 2 { 0 } else { mask >> d.to_u32() }
+            return at
+        }
+        if d > 2 { mask = 0 } else {
+            mask = mask >> d.to_u32()
+            if mask != 0 && (mask > 4 || mask == 3 || edge(data[p + (mask >> 1).to_u64() + 1])) {
+                mask = (mask >> 1) | 4
+                at += 1
+                continue
+            }
+        }
+        if edge(data[p + 4]) {
+            let v = std.bytes.load_u32_le(data, p + 1)
+            at += 5
+            let cur = pc + (p - from).to_u32()
+            v = if make { v + cur } else { v - cur }
+            if mask != 0 {
+                let sh = (mask & 6) << 2
+                if edge(((v >> sh) & 255).to_u8()) {
+                    v = v ^ ((0x100u32 << sh) - 1)
+                    v = if make { v + cur } else { v - cur }
+                }
+                mask = 0
+            }
+            data[p + 1] = (v & 255).to_u8()
+            data[p + 2] = ((v >> 8) & 255).to_u8()
+            data[p + 3] = ((v >> 16) & 255).to_u8()
+            data[p + 4] = (0u32 - ((v >> 24) & 1) & 255).to_u8()
+        } else {
+            mask = (mask >> 1) | 4
+            at += 1
+        }
+    }
+    at
+}
+@inline(always)
+priv fn edge(b: u8) -> bool { b == 0 || b == 0xff }
+
+pub fn make(order: Order, mut watch: Watch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { Snag } {
+    let ours = false
+    // Half of one is worse than none.
+    try { make_it(order, mut watch, mut ours)? } catch { s => { if ours { let _ = try { std.sys.Fs.remove(order.out)? } }; fail s } }
+}
+
+priv fn make_it(order: Order, mut watch: Watch, mut ours: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { Snag } {
+    if order.items.is_empty() { fail .Nothing }
+    // Like goes with like: the more alike neighbours are, the smaller they get.
+    let files: Vec<u64> = [i for i in 0..order.items.len() if !order.items[i].dir && order.items[i].size > 0]
+    let kinds: Vec<str> = [ending_of(it.name) for it in order.items]
+    files.sort_by { (a: u64, b: u64) -> std.Ordering =>
+        let k = kinds[a].cmp(kinds[b])
+        if k != .Equal { k } else { order.items[a].name.cmp(order.items[b].name) }
+    }
+    watch.all = 0
+    for f in files { watch.all += order.items[f].size }
+    let key: Option<Key> = .None
+    let salt: Vec<u8> = []
+    if order.password != "" {
+        salt = try { std.sys.Random.bytes(16)? } catch { _ => fail .Random }
+        key = .Some(key_from(order.password, salt))
+    }
+    let fd = try { std.sys.Fs.open(order.out, .ReadWriteCreateNew)? } catch { _ => fail .Write }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    ours = true
+    fill(order, fd, files, key, salt, mut watch)?
+}
+
+priv fn fill(order: Order, fd: std.os.Fd, files: [u64], key: Option<Key>, salt: [u8], mut watch: Watch) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { Snag } {
+    let at: u64 = 32
+    let checks: Vec<u32> = []
+    let streams = plan_streams(order, files)
+    for s in mut streams { if key.is_some() { s.iv = try { std.sys.Random.bytes(16)? } catch { _ => fail .Random } } }
+    let width = std.num.clamp(std.tasks.Tasks.width(), 1, 8)
+    let reader = Reader { stream: 0, file: 0, into: 0, crc: 0, spare: [], ip: 0, mask: 0 }
+    let link = Link { a: 0, b: 0, c: 0, d: 0 }
+    let fresh = true
+    let waiting: Vec<u8> = []
+    while true {
+        let lumps: Vec<Lump> = []
+        while lumps.len() < width { if reader.next(order, files, streams, mut checks)? is .Some(l) { lumps.push(l) } else { break } }
+        if lumps.is_empty() { break }
+        let squeezed = std.tasks.par_map_dynamic(lumps, 1) { l =>
+            let z = Squeezer.new(l.data.len())
+            let out = Vec.with_capacity<u8>(l.data.len() / 2 + 64)
+            z.block(l.data, order.effort, mut out)
+            if l.last { out.push(0) }
+            out
+        }
+        for k in 0..lumps.len() {
+            let n = lumps[k].stream
+            let more: [u8] = squeezed[k]
+            streams[n].squeezed += more.len()
+            if !watch.add(lumps[k].data.len()) { fail .Stopped }
+            if key is .Some(lock) {
+                if fresh { link = Link.of(streams[n].iv); waiting.clear(); fresh = false }
+                waiting.push_bytes(more)
+                if lumps[k].last { while waiting.len() % 16 != 0 { waiting.push(0) } }
+                let whole = waiting.len() / 16 * 16
+                let rest = waiting[whole..].to_vec()
+                waiting.truncate(whole)
+                lock.lock(mut waiting, 0, mut link)
+                try { write_all_at(fd, at, waiting)? } catch { _ => fail .Full }
+                at += whole
+                streams[n].packed += whole
+                waiting = rest
+                if lumps[k].last { fresh = true }
+            } else {
+                try { write_all_at(fd, at, more)? } catch { _ => fail .Full }
+                at += more.len()
+                streams[n].packed += more.len()
+            }
+        }
+    }
+    // The list of what's in it gets squeezed and locked too, so nobody can read the names.
+    let list = list_of_files(order, files, streams, checks, salt)
+    let small: Vec<u8> = []
+    let z = Squeezer.new(std.num.max(list.len(), 4))
+    z.block(list, order.effort, mut small)
+    small.push(0)
+    let small_n = small.len()
+    let iv: Vec<u8> = []
+    if key is .Some(lock) {
+        iv = try { std.sys.Random.bytes(16)? } catch { _ => fail .Random }
+        while small.len() % 16 != 0 { small.push(0) }
+        let l = Link.of(iv)
+        lock.lock(mut small, 0, mut l)
+    }
+    try { write_all_at(fd, at, small)? } catch { _ => fail .Full }
+    let back: Vec<u8> = [0x17, 0x06]
+    put_num(mut back, at - 32)
+    back.push_bytes([1, 9])
+    put_num(mut back, small.len())
+    back.push_bytes([0, 7, 11, 1, 0])
+    put_folder(mut back, false, salt, iv)
+    back.push(12)
+    if !iv.is_empty() { put_num(mut back, small_n) }
+    put_num(mut back, list.len())
+    back.push_bytes([10, 1])
+    back.push_u32_le(std.hash.crc32(list))
+    back.push_bytes([0, 0])
+    at += small.len()
+    let shape = Shape.of(at, back.len(), order.percent)
+    try { write_all_at(fd, at + shape.gap(), back)? } catch { _ => fail .Full }
+    let front: Vec<u8> = b"7z\xbc\xaf\x27\x1c\x00\x04"
+    let start: Vec<u8> = []
+    start.push_u64_le(at + shape.gap() - 32)
+    start.push_u64_le(back.len())
+    start.push_u32_le(std.hash.crc32(back))
+    front.push_u32_le(std.hash.crc32(start))
+    front.push_bytes(start)
+    try { write_all_at(fd, 0, front)?; fill_gap(order.out, shape)? } catch { _ => fail .Full }
+}
+
+priv fn plan_streams(order: Order, files: [u64]) -> Vec<Stream> {
+    let out: Vec<Stream> = []
+    for i in 0..files.len() {
+        let it = order.items[files[i]]
+        let code = is_code(it.name)
+        let last = out.len()
+        if last > 0 && out[last - 1].code == code && out[last - 1].whole + it.size <= STREAM { out[last - 1].count += 1; out[last - 1].whole += it.size }
+        else { out.push(Stream { first: i, count: 1, whole: it.size, squeezed: 0, packed: 0, code: code, iv: [] }) }
+    }
+    out
+}
+
+/// Reads the files one after another, and hands them over a block at a time.
+struct Reader { stream: u64, file: u64, into: u64, crc: u32, spare: Vec<u8>, ip: u32, mask: u32 }
+
+priv fn Reader.next(mut r: Reader, order: Order, files: [u64], streams: [Stream], mut checks: Vec<u32>) -> Option<Lump> needs { std.sys.Fs } fails { Snag } {
+    if r.stream >= streams.len() { return .None }
+    let s = streams[r.stream]
+    let want = std.num.min(BLOCK, s.whole)
+    let room = std.bytes.Bytes.with_capacity(want + 8)
+    room.push_bytes(r.spare)
+    let fresh_from = r.spare.len()
+    r.spare.clear()
+    while r.file < s.first + s.count && room.len() < BLOCK {
+        let it = order.items[files[r.file]]
+        let bad: Option<()> = try {
+            let fd = std.sys.Fs.open(it.path, .Read)?
+            defer { std.sys.Fs.close_quiet(move fd) }
+            while r.into < it.size && room.len() < BLOCK {
+                let n = std.sys.Fs.read_at(fd, r.into, std.num.min(it.size - r.into, BLOCK - room.len()), mut room)?
+                // Somebody cut it short while it was being read.
+                if n == 0 { fail std.sys.IoError { kind: .Invalid, path: "" } }
+                r.crc = std.hash.crc32_from(r.crc, room.view_range(room.len() - n, room.len()))
+                r.into += n
+            }
+            Option.Some(())
+        } catch { _ => .None }
+        if bad.is_none() { fail .Read { name: it.name.clone() } }
+        if r.into < it.size { break }
+        checks.push(r.crc)
+        r.crc = 0
+        r.into = 0
+        r.file += 1
+    }
+    let _ = fresh_from
+    let last = r.file == s.first + s.count
+    let data = room.into_vec()
+    if s.code {
+        let done = straighten(mut data, 0, r.ip, mut r.mask, true)
+        r.ip = r.ip.wrapping_add(done.to_u32())
+        if !last && done < data.len() { r.spare = data[done..].to_vec(); data.truncate(done) }
+    }
+    let n = r.stream
+    if last { r.stream += 1; r.ip = 0; r.mask = 0 }
+    .Some(Lump { stream: n, data: data, last: last })
+}
+
+/// How a stream was made, in the words 7z uses.
+priv fn put_folder(mut o: Vec<u8>, code: bool, salt: [u8], iv: [u8]) {
+    let locked = iv.len() > 0
+    let n: u8 = 1 + (if code { 1u8 } else { 0u8 }) + (if locked { 1u8 } else { 0u8 })
+    o.push(n)
+    if locked {
+        o.push_bytes([0x24, 6, 0xf1, 7, 1, 34, 0xc0 | ROUNDS.to_u8(), 0xff])
+        o.push_bytes(salt)
+        o.push_bytes(iv)
+    }
+    o.push_bytes([0x21, 0x21, 1, 24])
+    if code { o.push_bytes([4, 3, 3, 1, 3]) }
+    for i in 1..n { o.push(i); o.push(i - 1) }
+}
+
+priv fn put_bits(mut o: Vec<u8>, kind: u8, bits: [bool]) {
+    let b: Vec<u8> = []
+    for i in 0..bits.len() {
+        if i % 8 == 0 { b.push(0) }
+        if bits[i] { let k = b.len() - 1; b[k] = b[k] | (0x80u8 >> (i % 8).to_u8()) }
+    }
+    o.push(kind)
+    put_num(mut o, b.len())
+    o.push_bytes(b)
+}
+
+priv fn list_of_files(order: Order, files: [u64], streams: [Stream], checks: [u32], salt: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = [1]
+    if !streams.is_empty() {
+        o.push_bytes([4, 6, 0])
+        put_num(mut o, streams.len())
+        o.push(9)
+        for s in streams { put_num(mut o, s.packed) }
+        o.push_bytes([0, 7, 11])
+        put_num(mut o, streams.len())
+        o.push(0)
+        for s in streams { put_folder(mut o, s.code, salt, s.iv) }
+        o.push(12)
+        for s in streams {
+            if !s.iv.is_empty() { put_num(mut o, s.squeezed) }
+            put_num(mut o, s.whole)
+            if s.code { put_num(mut o, s.whole) }
+        }
+        o.push_bytes([0, 8, 13])
+        for s in streams { put_num(mut o, s.count) }
+        o.push(9)
+        for s in streams { for i in s.first..s.first + s.count - 1 { put_num(mut o, order.items[files[i]].size) } }
+        o.push_bytes([10, 1])
+        for c in checks { o.push_u32_le(c) }
+        o.push_bytes([0, 0])
+    }
+    // Files with something in them first, in the order they were squeezed, then the empty ones and the folders.
+    let all: Vec<u64> = files.to_vec()
+    for i in 0..order.items.len() { if order.items[i].dir || order.items[i].size == 0 { all.push(i) } }
+    o.push(5)
+    put_num(mut o, all.len())
+    if all.len() > files.len() {
+        put_bits(mut o, 14, [order.items[i].dir || order.items[i].size == 0 for i in all])
+        put_bits(mut o, 15, [!order.items[all[i]].dir for i in files.len()..all.len()])
+    }
+    let names: Vec<u8> = [0]
+    for i in all {
+        for u in std.utf16.utf8_to_utf16(order.items[i].name) { names.push((u & 255).to_u8()); names.push((u >> 8).to_u8()) }
+        names.push_bytes([0, 0])
+    }
+    o.push(17)
+    put_num(mut o, names.len())
+    o.push_bytes(names)
+    o.push(20)
+    put_num(mut o, all.len() * 8 + 2)
+    o.push_bytes([1, 0])
+    for i in all { o.push_u64_le((order.items[i].when / 100 + 116444736000000000).to_u64()) }
+    o.push(21)
+    put_num(mut o, all.len() * 4 + 2)
+    o.push_bytes([1, 0])
+    for i in all {
+        let it = order.items[i]
+        // Windows' idea of it in the low half, and everyone else's in the high half.
+        let unix: u32 = if it.dir { 0x41ed } else if it.program { 0x81ed } else { 0x81a4 }
+        o.push_u32_le((unix << 16) | 0x8000 | (if it.dir { 0x10u32 } else { 0x20u32 }))
+    }
+    o.push_bytes([0, 0])
+    o
+}
+
+pub fn leaf_of(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() { let b = path.byte(i); if (b == '/' || b == '\\') && i + 1 < path.len() { at = i + 1 } }
+    path[at..path.len()].clone()
+}

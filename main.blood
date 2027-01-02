@@ -18,6 +18,8 @@ pub enum Msg {
     Sort { by: Column }
     Find { text: str }
     Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu, Unlock, Update, Seal
+    /// Make a `.rawr` of what's picked, and make a ZIP with the password that's been typed.
+    Rawr, SealZip
     Secret { text: str }
 }
 
@@ -35,6 +37,8 @@ pub enum Job {
     Unpack { into: str }
     Check
     Pack { out: str }
+    /// A damaged `.rawr` is putting itself back together, as a new file.
+    Mend { out: str }
 }
 
 /// One line of the list: a folder or file on disk, or in the open archive.
@@ -98,7 +102,9 @@ pub struct App {
     pub typed: str = ""
     /// The password of the archive that's open, for as long as it is.
     pub key: str = ""
-    /// What's waiting to go into a ZIP with a password.
+    /// The healed copy of the archive this job is about, when it turned out to be damaged.
+    pub healed: str = ""
+    /// What's waiting to go into an archive with a password.
     pub sealing: Vec<str> = []
     /// Where a file from inside an archive is being put, to be opened from there.
     pub taste: str = ""
@@ -309,13 +315,19 @@ priv fn begin(mut s: App, going: bool, move job: Job, text: str) -> bool needs {
 /// Starts making a ZIP. True while there's waiting to do.
 pub fn pack(mut s: App, paths: Vec<str>) -> bool needs { Native } {
     forget(mut s)
-    squash_up(mut s, paths)
+    squash_up(mut s, paths, ".zip")
 }
 
-priv fn squash_up(mut s: App, paths: Vec<str>) -> bool needs { Native } {
+/// Starts making a `.rawr`.
+pub fn rawr_up(mut s: App, paths: Vec<str>) -> bool needs { Native } {
+    forget(mut s)
+    squash_up(mut s, paths, ".rawr")
+}
+
+priv fn squash_up(mut s: App, paths: Vec<str>, end: str) -> bool needs { Native } {
     for p in paths { if leaf(p) == "" { complain(mut s, "A whole drive? Get help."); return false } }
     let stem = if paths.len() == 1 { leaf(paths[0]) } else { "Archive" }
-    let out = free_path(folder_of(paths[0]), stem, ".zip")
+    let out = free_path(folder_of(paths[0]), stem, end)
     let going = start(.Pack, out, "", paths)
     begin(mut s, going, .Pack { out: out }, "Squashing it...")
 }
@@ -438,6 +450,8 @@ pub fn step(mut s: App) -> bool needs { Native } {
             complain(mut s, if wrong { "Still locked." } else { "It's locked." })
             return false
         }
+        if now == 2 && s.healed == "" && s.lock is .Some(k) && healable(k.path, complaint()) { let path = k.path.clone(); return heal(mut s, path) }
+        s.healed = ""
         s.left = []
         forget(mut s)
         s.taste = ""
@@ -461,22 +475,40 @@ pub fn step(mut s: App) -> bool needs { Native } {
             // One from inside another is only in a temporary folder, which is no place to leave things.
             if s.outers.is_empty() { s.dir = folder_of(path) }
             fresh(mut s)
+            if std.mem.replace(mut s.healed, "") != "" { say(mut s, "It was damaged, so I healed it. This is the healed copy") }
             if facts { s.sheet = .Info }
         }
         .Check => { keep(mut s); forget(mut s); say(mut s, FINE); s.gulp = 12 }
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
+        .Mend { out } => {
+            let .Some(k) = s.lock else { return false }
+            let wanted = k.wanted.clone()
+            let facts = k.facts
+            if k.poke { s.healed = ""; finished(mut s, "It was damaged. I've made a healed copy", out); return false }
+            // Then on with whatever was asked for, from the healed one.
+            return if k.look { look_again(mut s, out, facts) } else { unpack_one(mut s, out, wanted) }
+        }
         .Unpack { into } => {
             keep(mut s)
+            let healed = std.mem.replace(mut s.healed, "") != ""
             if s.taste != "" { return tasted(mut s) }
             s.through += 1
             if !s.left.is_empty() {
                 let next = s.left.pop() ?? ""
                 return unpack_one(mut s, next, [])
             }
-            finished(mut s, if s.through > 1 { "Extracted ${s.through} archives" } else { if s.beside { "Extracted it here" } else { "Extracted to ${leaf(into)}" } }, into)
+            finished(mut s, if healed { "It was damaged. I healed it, then extracted it to ${leaf(into)}" } else if s.through > 1 { "Extracted ${s.through} archives" } else { if s.beside { "Extracted it here" } else { "Extracted to ${leaf(into)}" } }, into)
         }
     }
     false
+}
+
+/// Has a damaged archive mend itself into a new file beside it. The damaged one is left as it is.
+priv fn heal(mut s: App, path: str) -> bool needs { Native } {
+    let out = free_path(folder_of(path), "${stem_of(leaf(path))} (healed)", ".rawr")
+    s.healed = out.clone()
+    let going = start(.Mend, path, out, [])
+    begin(mut s, going, .Mend { out: out }, "It's damaged. Hold on, it knows what to do...")
 }
 
 /// Opens the file that was just taken out of an archive, or looks inside when that's an archive too.
@@ -605,7 +637,7 @@ priv fn hear(mut s: App) needs { Native } {
 /// Whether it has done what it came for and can go. Trouble keeps it here, to say what went wrong.
 pub fn finished_errand(s: App) -> bool { s.quick && !busy(s) && s.gulp == 0 && !s.trouble && s.status != "" }
 
-/// A job from the right-click menu: `?here`, `?folder` or `?zip`, then the files.
+/// A job from the right-click menu: `?here`, `?folder`, `?zip`, `?rawr` or `?seal`, then the files.
 pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     if busy(s) { return false }
     s.quick = true
@@ -616,7 +648,7 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     for i in 1..got.len() {
         let name = leaf(got[i])
         let stem = stem_of(name)
-        if got[0] != "?zip" && got[0] != "?seal" && stem.len() + ending(name).len() < name.len() {
+        if got[0] != "?zip" && got[0] != "?seal" && got[0] != "?rawr" && stem.len() + ending(name).len() < name.len() {
             if seen.lookup(stem).is_some() { continue }
             seen.insert(stem, true)
         }
@@ -625,6 +657,7 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     if paths.is_empty() { complain(mut s, "Nothing to do. My favourite."); return false }
     go(mut s, folder_of(paths[0]))
     if got[0] == "?zip" { return pack(mut s, paths) }
+    if got[0] == "?rawr" { return rawr_up(mut s, paths) }
     if got[0] == "?seal" { seal(mut s, paths); return false }
     s.beside = got[0] == "?here"
     s.through = 0
@@ -633,17 +666,27 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     unpack_one(mut s, paths[0], [])
 }
 
-/// Asks for a password to put on a new ZIP.
+/// Asks for a password to put on a new archive.
 priv fn seal(mut s: App, paths: Vec<str>) needs { Native } {
     forget(mut s)
     s.sealing = paths.clone()
     s.sheet = .Seal
 }
 
+/// Makes the archive that was waiting for a password.
+priv fn sealed(mut s: App, end: str) -> bool needs { Native } {
+    if s.typed == "" || busy(s) { return false }
+    Native.secret(std.bytes.of_str(s.typed), size_of(s.typed))
+    s.typed = ""
+    s.sheet = .None
+    let paths = std.mem.replace(mut s.sealing, [])
+    squash_up(mut s, paths, end)
+}
+
 /// What the right-click menu starts it with, as the first line of an errand.
 priv fn errand_of(args: Vec<str>) -> str {
     if args.len() < 2 { return "" }
-    match args[0] { "--unzip-here" => "?here", "--unzip" => "?folder", "--zip" => "?zip", "--zip-locked" => "?seal", _ => "" }
+    match args[0] { "--unzip-here" => "?here", "--unzip" => "?folder", "--zip" => "?zip", "--zip-locked" => "?seal", "--rawr" => "?rawr", _ => "" }
 }
 
 /// Everything the window can ask for. True when there is a job with steps to run.
@@ -728,12 +771,14 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Secret { text } => s.typed = text
         .Unlock => {
             if !(s.sheet is .Seal) { return unlock(mut s) }
-            if s.typed == "" || busy(s) { return false }
-            Native.secret(std.bytes.of_str(s.typed), size_of(s.typed))
-            s.typed = ""
-            s.sheet = .None
-            let paths = std.mem.replace(mut s.sealing, [])
-            return squash_up(mut s, paths)
+            return sealed(mut s, ".rawr")
+        }
+        .SealZip => return s.sheet is .Seal && sealed(mut s, ".zip")
+        .Rawr => {
+            if busy(s) { return false }
+            let paths = chosen(s)
+            if s.open.is_some() || paths.is_empty() { complain(mut s, "Pick what goes in it first."); return false }
+            return rawr_up(mut s, paths)
         }
         .Seal => {
             if busy(s) { return false }
@@ -770,6 +815,7 @@ pub extern service Native {
     fn look(@ptr path: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_look";
     fn downloads(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_downloads";
     fn light(want: u32) -> u32 = "blood_rawr_light";
+    fn engine(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_engine";
     fn choose(@ptr dir: [u8], n: std.ffi.CSize) = "blood_rawr_choose";
     fn show(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_show";
     fn drives() -> u32 = "blood_rawr_drives";
@@ -826,6 +872,9 @@ priv fn after(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn main() -> u8 {
+    // The engine behind `.rawr` files is this same program with no window. See `rawr/engine.blood`.
+    let hidden = provide { std.sys.SystemEnv } { let args = std.os.args(); args.len() == 1 && args[0] == "--engine" }
+    if hidden { return provide { std.sys.Host, std.tasks.PoolTasks } { rawr.engine() } }
     provide { std.sys.SystemEnv, std.sys.Clock.Live, ui.WindowHost, ui.desktop.Host.Live, Native } {
         let utc = std.sys.Clock.wall().ns / 1000000000
         let now = utc + Native.zone(utc)

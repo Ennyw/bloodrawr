@@ -1,0 +1,117 @@
+/// The engine, as the app sees it: a second copy of itself with no window, that does one job and goes.
+///
+/// It's told what to do down one pipe and answers up another. So if an archive is broken in some way nobody thought of,
+/// it's this that stops, and the window lives to say so. The password comes down the pipe too, where nothing else can
+/// see it, as other programs could if it were on the command line.
+///
+/// What it's told is a verb, a path, where to put what it makes, a password and some names, each ending in a nought.
+/// Its answers are a letter, then what goes with it:
+///
+///     P  how far it's got, out of 1000 (2 bytes)
+///     E  what went wrong (4 bytes of length, then text), and nothing after
+///     K  it's open; the size of everything wanted (8 bytes)
+///     F  a file, D a folder: may it run (1), size (8), time (8), length of name (4), name. When reading, then pieces,
+///        each 4 bytes of length and that many bytes, until one of none at all, then G for good or B for bad
+///     L  links left out (4)
+///     Z  that's everything
+namespace rawr
+
+@overflow(wrap)
+priv fn send(b: [u8]) -> bool needs { std.sys.Stdio } { try { std.sys.Stdio.write_out_no_sigpipe(b)?; true } catch { _ => false } }
+
+priv fn head_for(t: Thing) -> Vec<u8> {
+    let o: Vec<u8> = [if t.dir { 'D' } else { 'F' }, if t.program { 1 } else { 0 }]
+    o.push_u64_le(t.size)
+    o.push_u64_le(std.num.max(t.when, 0).to_u64())
+    o.push_u32_le(t.name.len().to_u32())
+    o.push_str(t.name)
+    o
+}
+
+priv fn sorry(text: str) -> u8 needs { std.sys.Stdio } {
+    let o: Vec<u8> = ['E']
+    o.push_u32_le(text.len().to_u32())
+    o.push_str(text)
+    let _ = send(o)
+    1
+}
+priv fn all_done() -> u8 needs { std.sys.Stdio } { let _ = send(['Z']); 0 }
+
+/// Says how far it's got. False when nobody's listening, which means to stop.
+pub struct Watch { pub done: u64 = 0, pub all: u64 = 0, said: u64 = 9999, pub wire: bool = false }
+pub fn Watch.add(mut w: Watch, n: u64) -> bool needs { std.sys.Stdio } {
+    w.done += n
+    let now = if w.all == 0 { 1000u64 } else { std.num.min(w.done, w.all) / std.num.max(w.all / 1000, 1) }
+    if !w.wire || now == w.said { return true }
+    w.said = now
+    let o: Vec<u8> = ['P']
+    o.push_u16_le(std.num.min(now, 1000).to_u16())
+    send(o)
+}
+
+priv fn upset(u: Upset) -> str { match u { .Foreign => "foreign", .Hurt => "damaged", .Locked => "password", .Wrong => "incorrect passphrase", .Gone => "gone" } }
+
+/// Whether somebody asked for this by name, or for the folder it's in.
+priv fn is_wanted(name: str, names: [str]) -> bool {
+    if names.is_empty() { return true }
+    for n in names { if name == n || (name.starts_with(n) && name.byte(n.len()) == '/') { return true } }
+    false
+}
+
+/// Does one job.
+pub fn engine() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
+    let told = try { std.sys.Stdio.read_all_bytes(1 << 28)?.into_vec() } catch { _ => return sorry("trouble") }
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..told.len() {
+        if told[i] == 0 { parts.push(std.text.from_utf8_lossy(told[from..i])); from = i + 1 }
+    }
+    if parts.len() < 4 { return sorry("trouble") }
+    let names = parts[4..].to_vec()
+    match parts[0] {
+        "list" | "read" => {
+            let b = try { open(parts[1], parts[3])? } catch { u => return sorry(upset(u)) }
+            let wanted = [is_wanted(t.name, names) for t in b.things]
+            let all: u64 = 0
+            for i in 0..wanted.len() { if wanted[i] { all += b.things[i].size } }
+            let k: Vec<u8> = ['K']
+            k.push_u64_le(all)
+            if !send(k) { return 1 }
+            if parts[0] == "list" {
+                let o: Vec<u8> = []
+                for t in b.things { o.push_bytes(head_for(t)); if o.len() > 65536 { if !send(o) { return 1 }; o.clear() } }
+                let _ = send(o)
+            } else {
+                let plate: Plate = .Wire
+                try { b.serve(wanted, mut plate)? } catch { u => return sorry(upset(u)) }
+            }
+            all_done()
+        }
+        "make" => {
+            let items: Vec<Item> = []
+            let links: u64 = 0
+            for n in names { try { gather(n, leaf_of(n), parts[2], mut items, mut links)? } catch { _ => return sorry("read\n$n") } }
+            let order = Order { out: parts[2].clone(), items: items, password: parts[3].clone() }
+            let w = Watch { wire: true }
+            try { make(order, mut w)? } catch { s => return sorry(match s { .Nothing => "empty", .Full => "no space", .Read { name } => "read\n$name", .Write => "write", .Random => "trouble", .Stopped => "stopped" }) }
+            let l: Vec<u8> = ['L']
+            l.push_u32_le(links.to_u32())
+            let _ = send(l)
+            all_done()
+        }
+        "check" => {
+            let h = try { check_up(parts[1])? } catch { _ => return sorry("gone") }
+            match h { .Fine => all_done(), .Not => sorry("foreign"), .Hurt { .. } => sorry("damaged"), .Gone { .. } => sorry("beyond") }
+        }
+        // Like `check`, but it doesn't mind if only the spare parts are damaged.
+        "look" => {
+            let h = try { check_up(parts[1])? } catch { _ => return sorry("gone") }
+            match h { .Fine => all_done(), .Not => sorry("foreign"), .Hurt { slices } => if slices == 0 { all_done() } else { sorry("damaged") }, .Gone { .. } => sorry("beyond") }
+        }
+        "mend" => {
+            let h = try { mend(parts[1], parts[2])? } catch { e => return sorry(if e.kind is .NotFound { "gone" } else { "write" }) }
+            match h { .Fine | .Hurt { .. } => all_done(), .Not => sorry("foreign"), .Gone { .. } => sorry("beyond") }
+        }
+        _ => sorry("trouble")
+    }
+}

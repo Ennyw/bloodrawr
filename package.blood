@@ -4,13 +4,14 @@ Package {
     version: "2.0.1"
     entry: "bloodrawr.main"
     // No `.Net`: nothing in the Blood can go online. The one thing that does is the update arrow, in `native/win.c`.
-    caps: [.Clock, .Env]
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]
     test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "motion", source: .Blood },
+        Dep { name: "rawr", source: .Path { path: "rawr" }, caps: [.Fs, .Random, .Scheduler, .Stdio] },
     ]
     windows: Windows { icon: "icon.ico", product: "BloodRawr", description: "BloodRawr archive manager" }
     ffi: Ffi {
@@ -22,6 +23,7 @@ Package {
                 "native/crypto.c",
                 "native/locked.c",
                 "native/many.c",
+                "native/engine.c",
                 "native/vendor/archive/archive_read_support_filter_compress.c",
                 "native/vendor/archive/archive_read_support_filter_zstd.c",
                 "native/vendor/archive/archive_read_support_format_ar.c",

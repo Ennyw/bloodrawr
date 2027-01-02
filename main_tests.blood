@@ -428,7 +428,7 @@ test "a ZIP with a password keeps people out, and lets me back in" {
         assert s.sheet is .None && s.sealing.is_empty() && at_path("$home/diary.txt.zip") == 0
         let _ = act(mut s, .Seal)
         s.typed = "naïve 🔑"
-        more = act(mut s, .Unlock)
+        more = act(mut s, .SealZip)
         run(mut s, more)
         assert !s.trouble && at_path("$home/diary.txt.zip") == 1
         more = load(mut s, "$home/diary.txt.zip", false)
@@ -488,5 +488,135 @@ test "an archive inside an archive opens, and what comes out of it lands next to
         assert s.open.is_none() && row_of(s, "box.zip") < s.rows.len()
         assert runs("a.EXE. ") && runs("x.pdf.lnk") && !runs("a.pdf")
         Native.tidy()
+    }
+}
+
+/// The engine behind `.rawr` files is BloodRawr itself, so these need one that's been built: its path goes in `RAWR_ENGINE`.
+priv fn engine_ready() -> bool needs { Native, std.sys.Env } {
+    let exe = std.sys.Env.var("RAWR_ENGINE") ?? ""
+    Native.engine(std.bytes.of_str(exe), size_of(exe))
+    exe != ""
+}
+
+test "makes, opens and locks a .rawr" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        if !engine_ready() { return }
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("$home/Trip/day one")?
+        std.sys.Fs.make_dir_all("$home/Trip/nothing yet")?
+        std.sys.write_text("$home/Trip/plan.txt", "leave at nine")?
+        std.sys.write_text("$home/Trip/empty.txt", "")?
+        std.sys.write_text("$home/Trip/day one/n\u{e4}me \u{661f}.txt", "odd")?
+        let big: Vec<u8> = [((i * i / 7) % 251).to_u8() for i in 0..3000000u64]
+        std.sys.Fs.write("$home/Trip/day one/big.bin", big.clone())?
+        let s = new_app()
+        go(mut s, home)
+        s.picked[row_of(s, "Trip")] = true
+        let more = act(mut s, .Rawr)
+        run(mut s, more)
+        assert s.status == "Made Trip.rawr" && !s.trouble
+        more = open_row(mut s, row_of(s, "Trip.rawr"))
+        run(mut s, more)
+        let _ = open_row(mut s, row_of(s, "Trip"))
+        assert s.rows.len() == 5 && row_of(s, "day one") == 1 && row_of(s, "nothing yet") == 2 && s.rows[row_of(s, "plan.txt")].when > 1700000000
+        more = check(mut s)
+        run(mut s, more)
+        assert s.status == FINE
+        // One folder out of it, and then all of it.
+        s.picked[1] = true
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.status == "Extracted to Trip (2)" && std.sys.Fs.read("$home/Trip (2)/Trip/day one/big.bin")? == big && !std.sys.Fs.exists("$home/Trip (2)/Trip/plan.txt")?
+        go(mut s, home)
+        s.picked[row_of(s, "Trip.rawr")] = true
+        more = unpack(mut s)
+        run(mut s, more)
+        assert std.sys.Fs.read_text("$home/Trip (3)/Trip/day one/n\u{e4}me \u{661f}.txt")? == "odd" && std.sys.Fs.read_text("$home/Trip (3)/Trip/plan.txt")? == "leave at nine"
+        assert std.sys.Fs.exists("$home/Trip (3)/Trip/nothing yet")? && std.sys.Fs.read_text("$home/Trip (3)/Trip/empty.txt")? == ""
+
+        // With a password, not even the names show until it's given.
+        s = new_app()
+        more = errand(mut s, ["?seal", "$home/Trip"])
+        assert s.sheet is .Seal
+        s.typed = "r\u{e4}wr \u{661f}"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert s.status == "Made Trip (2).rawr" && !s.trouble
+        s = new_app()
+        more = load(mut s, "$home/Trip (2).rawr", false)
+        run(mut s, more)
+        assert s.sheet is .Lock && s.open.is_none()
+        s.typed = "roar"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert s.sheet is .Lock && match s.lock { .Some(k) => k.wrong, .None => false }
+        s.typed = "r\u{e4}wr \u{661f}"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert s.open.is_some() && row_of(s, "Trip") == 1
+        more = unpack(mut s)
+        run(mut s, more)
+        assert !s.trouble && std.sys.Fs.read("${s.made}/Trip/day one/big.bin")? == big
+        // Some other 7z under this name still opens.
+        std.sys.Fs.write("$home/other.rawr", unhex(SEVEN))?
+        s = new_app()
+        more = load(mut s, "$home/other.rawr", false)
+        run(mut s, more)
+        assert s.sheet is .Lock
+        // And nothing that isn't there can be made into one.
+        s = new_app()
+        more = rawr_up(mut s, ["$home/gone.txt"])
+        run(mut s, more)
+        assert s.trouble && s.status == "${boss()} won't let me read gone.txt, so nothing was zipped." && !std.sys.Fs.exists("$home/gone.txt.rawr")?
+    }
+}
+
+test "a damaged .rawr heals, and the damaged one stays" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        if !engine_ready() { return }
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("$home/Trip")?
+        let x: u64 = 1
+        let big: Vec<u8> = []
+        for _i in 0..400000u64 { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); big.push((x >> 56).to_u8()) }
+        std.sys.Fs.write("$home/Trip/big.bin", big.clone())?
+        std.sys.write_text("$home/Trip/note.txt", "hello")?
+        let s = new_app()
+        let more = rawr_up(mut s, ["$home/Trip"])
+        run(mut s, more)
+        let good = std.sys.Fs.read("$home/Trip.rawr")?
+        // A scratch in the middle, then the front gone, then the end cut off.
+        for k in 0..3u64 {
+            let bad = good.clone()
+            if k == 0 { for i in 150000..160000u64 { bad[i] = 0 } } else if k == 1 { for i in 0..40u64 { bad[i] = 7 } } else { bad.truncate(bad.len() - 3000) }
+            std.sys.Fs.write("$home/h$k.rawr", bad.clone())?
+            s = new_app()
+            more = errand(mut s, ["?folder", "$home/h$k.rawr"])
+            run(mut s, more)
+            assert !s.trouble && s.status == "It was damaged. I healed it, then extracted it to h$k (healed)"
+            assert std.sys.Fs.read("$home/h$k (healed)/Trip/big.bin")? == big && std.sys.Fs.read("$home/h$k (healed).rawr")? == good
+            assert std.sys.Fs.read("$home/h$k.rawr")? == bad && at_path("$home/h$k") == 0
+        }
+        s = new_app()
+        more = load(mut s, "$home/h2.rawr", false)
+        run(mut s, more)
+        assert s.status == "It was damaged, so I healed it. This is the healed copy" && s.open.is_some()
+        go(mut s, home)
+        s.picked[row_of(s, "h0.rawr")] = true
+        more = check(mut s)
+        run(mut s, more)
+        assert s.status == "It was damaged. I've made a healed copy" && !s.trouble
+        // Far too much gone. What's left still comes out, and it says so.
+        let ruin = good.clone()
+        for i in 1000..200000u64 { ruin[i] = 0 }
+        std.sys.Fs.write("$home/ruin.rawr", ruin)?
+        s = new_app()
+        more = errand(mut s, ["?folder", "$home/ruin.rawr"])
+        run(mut s, more)
+        assert s.trouble && s.status.starts_with("Saved what I could. ") && at_path("$home/ruin (healed).rawr") == 0
     }
 }

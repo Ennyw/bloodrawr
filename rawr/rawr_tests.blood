@@ -1,0 +1,126 @@
+namespace rawr
+
+/// Numbers that look random and are the same every time.
+struct Dice { x: u64 }
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 { d.x = d.x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (d.x >> 33) % sides }
+
+/// Bytes with a bit of everything in them: runs, repeats near and far, words, and noise.
+priv fn mixture(seed: u64, size: u64) -> Vec<u8> {
+    let d = Dice { x: seed }
+    let out: Vec<u8> = []
+    while out.len() < size {
+        let n = d.roll(300) + 1
+        match d.roll(4) {
+            0 => { let b = d.roll(256).to_u8(); for _i in 0..n { out.push(b) } }
+            1 => if out.len() > 0 { let back = d.roll(std.num.min(out.len(), 1 << d.roll(18))) + 1; for _i in 0..n { let b = out[out.len() - back]; out.push(b) } }
+            2 => for _i in 0..n { out.push("etaoin shrdlu".byte(d.roll(13))) }
+            _ => for _i in 0..n { out.push(d.roll(256).to_u8()) }
+        }
+    }
+    out.truncate(size)
+    out
+}
+
+priv fn there_and_back(data: [u8], e: Effort) -> bool {
+    let z = Squeezer.new(std.num.max(data.len(), 4))
+    let out: Vec<u8> = []
+    z.block(data, e, mut out)
+    match unsqueeze(out, data.len()) { .Some(got) => std.bytes.cmp(got, data) == .Equal, .None => false }
+}
+
+test "what's squeezed comes back the same, either way" {
+    for quick in [true, false] {
+        let e = Effort { quick: quick }
+        for size in [1u64, 2, 3, 4, 5, 17, 272, 273, 274, 8191, 8192, 8193, 65535, 65536, 65537, 300000] {
+            assert there_and_back(mixture(size + 9, size), e)
+            assert there_and_back(Vec.filled<u8>(size, 7), e)
+        }
+        let d = Dice { x: 5 }
+        let noise: Vec<u8> = [d.roll(256).to_u8() for _i in 0..200000u64]
+        assert there_and_back(noise, e)
+        // Noise that turns up twice is only said once.
+        let twice = noise.clone()
+        twice.push_bytes(noise)
+        let z = Squeezer.new(twice.len())
+        let out: Vec<u8> = []
+        z.block(twice, e, mut out)
+        assert out.len() < 210000 && there_and_back(twice, e)
+    }
+}
+
+test "nonsense is turned away, whatever it says" {
+    let data = mixture(3, 60000)
+    let z = Squeezer.new(data.len())
+    let good: Vec<u8> = []
+    z.block(data, Effort {}, mut good)
+    let d = Dice { x: 77 }
+    for _i in 0..300u64 {
+        let bad = good.clone()
+        for _k in 0..d.roll(4) + 1 { let at = d.roll(bad.len()); bad[at] = d.roll(256).to_u8() }
+        if d.roll(3) == 0 { bad.truncate(d.roll(bad.len())) }
+        let _ = unsqueeze(bad, data.len())
+    }
+    assert unsqueeze([], 5).is_none() && unsqueeze([0x80, 0, 0, 0, 5, 0, 0, 0, 0, 0], 1).is_none()
+}
+
+test "jumps straighten and bend back" {
+    let d = Dice { x: 11 }
+    for size in [0u64, 4, 5, 6, 1000, 70000] {
+        let code: Vec<u8> = [if d.roll(6) == 0 { 0xe8 } else if d.roll(3) == 0 { if d.roll(2) == 0 { 0 } else { 0xff } } else { d.roll(256).to_u8() } for _i in 0..size]
+        let was = code.clone()
+        let m: u32 = 0
+        let _ = straighten(mut code, 0, 0, mut m, true)
+        m = 0
+        let _ = straighten(mut code, 0, 0, mut m, false)
+        assert code == was
+    }
+}
+
+test "the lock opens with its own key" {
+    let salt: Vec<u8> = [i.to_u8() for i in 0..16u64]
+    let k = key_from("r\u{e4}wr", salt)
+    let data = mixture(4, 4096)
+    let was = data.clone()
+    let l = Link.of(salt)
+    k.lock(mut data, 0, mut l)
+    assert data != was
+    l = Link.of(salt)
+    k.unlock(mut data, 0, mut l)
+    assert data == was
+}
+
+test "it heals what it says it can, and owns up to the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("heal")?
+        defer { td.close() catch { _ => {} } }
+        let d = Dice { x: 21 }
+        for size in [1u64, 64, 5000, 200000, 2000000] {
+            let path = td.join("a$size")?
+            let front = mixture(size, size)
+            let back: Vec<u8> = [1, 2, 3, 4, 5, 6, 7]
+            let s = Shape.of(front.len(), back.len(), 5)
+            let whole = front.clone()
+            whole.push_bytes(Vec.filled<u8>(s.gap(), 0))
+            whole.push_bytes(back)
+            std.sys.Fs.write(path, whole)?
+            fill_gap(path, s)?
+            assert check_up(path)? == .Fine
+            let good = std.sys.Fs.read(path)?
+            for round in 0..6u64 {
+                // As many slices of one hand as it has spares for, then one more.
+                let bad = good.clone()
+                let lost: u64 = 0
+                let g = d.roll(s.hands())
+                let i = g
+                let most = if round < 4 { s.spares } else { s.spares + 1 }
+                while i < s.count() && lost < most { let (at, n) = s.spot(i); let k = at + d.roll(n); bad[k] = bad[k] ^ 0x55; lost += 1; i += s.hands() }
+                let hurt = td.join("h$size-$round")?
+                let out = td.join("o$size-$round")?
+                std.sys.Fs.write(hurt, bad.clone())?
+                let h = mend(hurt, out)?
+                if lost <= s.spares { assert h == .Hurt { slices: lost } && std.sys.Fs.read(out)? == good } else { assert h is .Gone { .. } && !std.sys.Fs.exists(out)? }
+                assert std.sys.Fs.read(hurt)? == bad
+            }
+        }
+    }
+}

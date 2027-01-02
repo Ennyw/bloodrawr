@@ -48,14 +48,14 @@ pub fn lower(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
-const ENDINGS: [str; 27] = [
-    ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.z", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".tzst", ".zip", ".rar", ".7z",
+const ENDINGS: [str; 28] = [
+    ".rawr", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.z", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".tzst", ".zip", ".rar", ".7z",
     ".tar", ".jar", ".iso", ".cab", ".deb", ".lha", ".lzh", ".cpio", ".ar", ".gz", ".bz2", ".xz", ".zst",
 ]
 
 /// The kinds that come with passwords.
 pub fn lockable(path: str) -> bool {
-    match ending(leaf(path)) { ".zip" | ".rar" | ".7z" | ".7z.001" | ".zip.001" => true, _ => false }
+    match ending(leaf(path)) { ".rawr" | ".zip" | ".rar" | ".7z" | ".7z.001" | ".zip.001" => true, _ => false }
 }
 
 /// Things Windows runs rather than opens. Nobody should start one of these by double-clicking inside a stranger's archive.
@@ -133,6 +133,12 @@ pub fn locked(err: str) -> bool {
     low.contains("encrypt") || low.contains("passphrase") || low.contains("password") || low.contains("crypto")
 }
 
+/// Whether it's the sort of trouble a `.rawr` can get over by itself.
+pub fn healable(path: str, err: str) -> bool {
+    let low = lower(err[0..err.find("\n") ?? err.len()].clone())
+    lower(path).ends_with(".rawr") && (low == "damaged" || low.contains("crc") || low.contains("truncated"))
+}
+
 /// Turns the engine's complaint into something worth reading. After a new line comes the file it's about.
 pub fn why(err: str) -> str {
     let cut = err.find("\n") ?? err.len()
@@ -145,12 +151,14 @@ pub fn why(err: str) -> str {
     if low == "mkdir" { return "${boss()} won't let me make a folder there." }
     if low == "empty" { return "There's nothing in there. I'm good, not magic." }
     if low == "gone" { return "That file's gone, or its first part is. Awkward." }
+    if low == "beyond" { return "It's too far gone, even for me. Sorry for your loss." }
+    if low == "lost" { let n = std.num.parse_u64(err[cut + 1..err.len()]) ?? 0; return "Saved what I could. ${commas(n)} ${if n == 1 { "file was" } else { "files were" }} beyond help." }
     if low == "udf" { return "That ISO's the kind only ${boss()} can read. Double-click it there." }
     if low.contains("no space") { return "Your disk is full. Not my fault." }
     if low.contains("unrecognized archive") { return "That's not an archive. Nice try." }
     if low.contains("unsupported") || low.contains("not supported") { return "It's packed in a way I can't chew yet." }
     if low.starts_with("data:") { return "$who is damaged. Blame whoever sent it." }
-    if low.contains("truncated") || low.contains("damaged") || low.contains("crc") || low.contains("checksum") || low.contains("bad ") || low.contains("too small block") {
+    if low.contains("truncated") || low.contains("damaged") || low == "foreign" || low.contains("crc") || low.contains("checksum") || low.contains("bad ") || low.contains("too small block") {
         return "That archive is damaged. Properly broken."
     }
     "That one refuses to open."
@@ -211,12 +219,12 @@ pub fn whole(stem: str) -> str {
     stem[0..end - 5].clone()
 }
 
-pub enum Work { Extract, Test, Pack, List }
+pub enum Work { Extract, Test, Pack, List, Mend }
 
-/// Sets the engine going on its own thread. For `Pack`, `path` is the ZIP to make and `names` what goes in
-/// it. Otherwise `names` picks entries out of the archive, and none means all of them.
+/// Sets the engine going on its own thread. For `Pack`, `path` is the ZIP or `.rawr` to make and `names` what goes in
+/// it. For `Mend`, `into` is the healed copy to make. Otherwise `names` picks entries out of the archive, and none means all of them.
 pub fn start(kind: Work, path: str, into: str, names: Vec<str>) -> bool needs { Native } {
-    let which: u32 = match kind { .Extract => 0, .Test => 1, .Pack => 2, .List => 3 }
+    let which: u32 = match kind { .Extract => 0, .Test => 1, .Pack => 2, .List => 3, .Mend => 4 }
     let list = std.text.join(names, "\n")
     Native.work(which, std.bytes.of_str(path), size_of(path), std.bytes.of_str(into), size_of(into), std.bytes.of_str(list), size_of(list)) == 1
 }

@@ -1,0 +1,408 @@
+/// Reading one back. It only reads what `make.blood` makes: a 7z some other program called `.rawr` gets handed back.
+///
+/// An archive can come from anyone, so every number in it is checked before it's used.
+namespace rawr
+
+@derive(Show, Eq)
+pub enum Upset {
+    /// A kind of 7z this doesn't make.
+    Foreign
+    /// Damaged, or cut short.
+    Hurt
+    /// It wants a password, or a different one.
+    Locked, Wrong
+    Gone
+}
+
+/// Something in an archive. `at` is where it starts in its stream.
+pub struct Thing { pub name: str, pub dir: bool, pub size: u64, pub when: i64, pub program: bool, stream: u64, at: u64, crc: u32 }
+struct Run { from: u64, packed: u64, whole: u64, code: bool, iv: Vec<u8> }
+/// An archive's list of what's in it.
+pub struct Book { pub path: str, pub things: Vec<Thing>, runs: Vec<Run>, key: Option<Key> }
+
+/// Reads numbers off the front of a list.
+struct Eye { b: Vec<u8>, at: u64 }
+priv fn Eye.byte(mut e: Eye) -> u8 fails { Upset } {
+    if e.at >= e.b.len() { fail .Hurt }
+    e.at += 1
+    e.b[e.at - 1]
+}
+priv fn Eye.need(mut e: Eye, want: u8) fails { Upset } { if e.byte()? != want { fail .Foreign } }
+priv fn Eye.num(mut e: Eye) -> u64 fails { Upset } {
+    let first = e.byte()?.to_u64()
+    let mask: u64 = 0x80
+    let v: u64 = 0
+    for i in 0..8u64 {
+        if first & mask == 0 { return v | ((first & (mask - 1)) << (8 * i)) }
+        v = v | (e.byte()?.to_u64() << (8 * i))
+        mask = mask >> 1
+    }
+    v
+}
+/// A count of things that take at least a byte or a bit each, so there can't be more of them than there's room for.
+priv fn Eye.many(mut e: Eye) -> u64 fails { Upset } { let n = e.num()?; if n > e.b.len() * 8 { fail .Hurt }; n }
+priv fn Eye.take(mut e: Eye, n: u64) -> Vec<u8> fails { Upset } {
+    if n > e.b.len() - e.at { fail .Hurt }
+    e.at += n
+    e.b[e.at - n..e.at].to_vec()
+}
+priv fn Eye.u32(mut e: Eye) -> u32 fails { Upset } { std.bytes.load_u32_le(e.take(4)?, 0) }
+priv fn Eye.bits(mut e: Eye, n: u64) -> Vec<bool> fails { Upset } {
+    let b = e.take(up(n, 8))?
+    [b[i / 8] & (0x80u8 >> (i % 8).to_u8()) != 0 for i in 0..n]
+}
+
+/// How a stream was made: whether it holds code, and its salt and start when it's locked.
+struct Way { code: bool, salt: Vec<u8>, iv: Vec<u8> }
+priv fn Eye.way(mut e: Eye) -> Way fails { Upset } {
+    let n = e.byte()?
+    if n < 1 || n > 3 { fail .Foreign }
+    let w = Way { code: false, salt: [], iv: [] }
+    let left = n
+    if e.at < e.b.len() && e.b[e.at] == 0x24 {
+        for b in [0x24u8, 6, 0xf1, 7, 1, 34, 0xc0 | ROUNDS.to_u8(), 0xff] { e.need(b)? }
+        w.salt = e.take(16)?
+        w.iv = e.take(16)?
+        left -= 1
+    }
+    for b in [0x21u8, 0x21, 1, 24] { e.need(b)? }
+    left -= if left > 0 { 1 } else { fail .Foreign }
+    if left > 1 { fail .Foreign }
+    if left == 1 { for b in [4u8, 3, 3, 1, 3] { e.need(b)? }; w.code = true }
+    for i in 1..n { e.need(i)?; e.need(i - 1)? }
+    w
+}
+
+priv fn read_exact(fd: std.os.Fd, at: u64, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { Upset } {
+    let b = std.bytes.Bytes.with_capacity(n)
+    while b.len() < n {
+        let got = try { std.sys.Fs.read_at(fd, at + b.len(), n - b.len(), mut b)? } catch { _ => fail .Hurt }
+        if got == 0 { fail .Hurt }
+    }
+    b.into_vec()
+}
+
+/// Opens an archive and reads its list. The names are locked up along with everything else, so a password is known to be
+/// right or wrong before anything else happens.
+pub fn open(path: str, password: str) -> Book needs { std.sys.Fs, std.tasks.Tasks } fails { Upset } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => fail .Gone }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let size = try { std.sys.Fs.size(fd)? } catch { _ => fail .Gone }
+    let front = read_exact(fd, 0, 32)?
+    if std.bytes.cmp(front[0..6], b"7z\xbc\xaf\x27\x1c") != .Equal { fail .Hurt }
+    if std.bytes.load_u32_le(front, 8) != std.hash.crc32(front[12..32]) { fail .Hurt }
+    let next = std.bytes.load_u64_le(front, 12)
+    let next_n = std.bytes.load_u64_le(front, 20)
+    if next_n > 65536 { fail .Foreign }
+    if next_n == 0 || next > size || size - next < 32 || size - next - 32 < next_n { fail .Hurt }
+    let back = read_exact(fd, next + 32, next_n)?
+    if std.hash.crc32(back) != std.bytes.load_u32_le(front, 28) { fail .Hurt }
+    let e = Eye { b: back, at: 0 }
+    for b in [0x17u8, 6] { e.need(b)? }
+    let from = e.num()?
+    for b in [1u8, 9] { e.need(b)? }
+    let packed = e.num()?
+    for b in [0u8, 7, 11, 1, 0] { e.need(b)? }
+    let way = e.way()?
+    e.need(12)?
+    if !way.iv.is_empty() { let _ = e.num()? }
+    let whole = e.num()?
+    for b in [10u8, 1] { e.need(b)? }
+    let crc = e.u32()?
+    if way.code { fail .Foreign }
+    if from > size || size - from < 32 || packed > size - from - 32 || packed == 0 || whole > 1u64 << 30 { fail .Hurt }
+    let small = read_exact(fd, from + 32, packed)?
+    let key: Option<Key> = .None
+    if !way.iv.is_empty() {
+        if password == "" { fail .Locked }
+        let k = key_from(password, way.salt)
+        if packed % 16 != 0 { fail .Hurt }
+        let l = Link.of(way.iv)
+        k.unlock(mut small, 0, mut l)
+        key = .Some(k)
+    }
+    let list = unsqueeze_all(small, whole)
+    let good = match list { .Some(l) => std.hash.crc32(l) == crc, .None => false }
+    if !good {
+        if key.is_none() { fail .Hurt }
+        // Either it's the wrong password or it's damaged right there. The healing knows which.
+        let broken = try { hurt_between(path, from + 32, from + 32 + packed)? } catch { _ => false }
+        if broken { fail .Hurt } else { fail .Wrong }
+    }
+    let .Some(l) = list else { fail .Hurt }
+    let b = Book { path: path.clone(), things: [], runs: [], key: key }
+    b.fill(Eye { b: l, at: 0 }, size, way.salt)?
+    b
+}
+
+/// Unsqueezes something short that ends where its end mark says.
+priv fn unsqueeze_all(src: [u8], whole: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let p: u64 = 0
+    while p < src.len() && src[p] != 0 {
+        let cut = next_cut(src[p..])?
+        if cut.makes > whole - out.len() { return .None }
+        out.push_bytes(unsqueeze(src[p..p + cut.body], cut.makes)?)
+        p += cut.body
+    }
+    if p < src.len() && out.len() == whole { .Some(out) } else { .None }
+}
+
+/// Everything up to the next new dictionary, or the end mark. `None` when it isn't all there.
+priv fn next_cut(b: [u8]) -> Option<Cut> {
+    let q: u64 = 0
+    let n: u64 = 0
+    while true {
+        if q >= b.len() { return .None }
+        if b[q] == 0 { break }
+        let c = cut_of(b[q..])?
+        if c.new && q > 0 { break }
+        if b.len() - q < c.head + c.body { return .None }
+        n += c.makes
+        q += c.head + c.body
+    }
+    if q == 0 { .None } else { .Some(Cut { head: 0, body: q, makes: n, new: true }) }
+}
+
+priv fn Book.fill(mut b: Book, move e: Eye, size: u64, salt: [u8]) fails { Upset } {
+    e.need(1)?
+    let sizes: Vec<u64> = []
+    let homes: Vec<u64> = []
+    let checks: Vec<u32> = []
+    let kind = e.byte()?
+    if kind == 4 {
+        for v in [6u8, 0] { e.need(v)? }
+        let n = e.many()?
+        e.need(9)?
+        let at: u64 = 32
+        for _i in 0..n {
+            let p = e.num()?
+            if p > size - at { fail .Hurt }
+            b.runs.push(Run { from: at, packed: p, whole: 0, code: false, iv: [] })
+            at += p
+        }
+        for v in [0u8, 7, 11] { e.need(v)? }
+        if e.num()? != n { fail .Hurt }
+        e.need(0)?
+        for r in mut b.runs {
+            let w = e.way()?
+            if w.iv.is_empty() != b.key.is_none() || (!w.iv.is_empty() && std.bytes.cmp(w.salt, salt) != .Equal) { fail .Foreign }
+            r.code = w.code
+            r.iv = w.iv
+        }
+        e.need(12)?
+        for r in mut b.runs {
+            if !r.iv.is_empty() { let _ = e.num()? }
+            r.whole = e.num()?
+            if r.code && e.num()? != r.whole { fail .Hurt }
+            if r.whole > 1u64 << 50 { fail .Hurt }
+        }
+        for v in [0u8, 8, 13] { e.need(v)? }
+        let counts: Vec<u64> = []
+        for _r in 0..n { counts.push(e.many()?) }
+        e.need(9)?
+        for k in 0..n {
+            let left = b.runs[k].whole
+            if counts[k] == 0 { fail .Hurt }
+            for i in 0..counts[k] {
+                let v = if i + 1 == counts[k] { left } else { e.num()? }
+                if v > left { fail .Hurt }
+                left -= v
+                sizes.push(v)
+                homes.push(k)
+            }
+        }
+        for v in [10u8, 1] { e.need(v)? }
+        for _s in sizes { checks.push(e.u32()?) }
+        for v in [0u8, 0] { e.need(v)? }
+        e.need(5)?
+    } else if kind != 5 { fail .Foreign }
+    let n = e.many()?
+    let hollow = Vec.filled<bool>(n, false)
+    let plain: Vec<bool> = []
+    let names: Vec<u8> = []
+    let times: Vec<u8> = []
+    let marks: Vec<u8> = []
+    while true {
+        let id = e.byte()?
+        if id == 0 { break }
+        let len = e.num()?
+        let body = Eye { b: e.take(len)?, at: 0 }
+        match id {
+            14 => hollow = body.bits(n)?
+            15 => { let k: u64 = 0; for h in hollow { if h { k += 1 } }; plain = body.bits(k)? }
+            17 => { body.need(0)?; names = body.b[1..].to_vec() }
+            20 => { body.need(1)?; body.need(0)?; times = body.take(n * 8)? }
+            21 => { body.need(1)?; body.need(0)?; marks = body.take(n * 4)? }
+            _ => {}
+        }
+    }
+    let full: u64 = 0
+    let empty: u64 = 0
+    let at: u64 = 0
+    let name_at: u64 = 0
+    for i in 0..n {
+        let units: Vec<u16> = []
+        while true {
+            if names.len() - name_at < 2 { fail .Hurt }
+            let u = names[name_at].to_u16() | (names[name_at + 1].to_u16() << 8)
+            name_at += 2
+            if u == 0 { break }
+            units.push(u)
+        }
+        let t = Thing { name: std.utf16.utf16_to_utf8_lossy(units), dir: false, size: 0, when: 0, program: false, stream: 0, at: 0, crc: 0 }
+        if !times.is_empty() { t.when = (std.bytes.load_u64_le(times, i * 8) / 10000000).to_i64() - 11644473600 }
+        if !marks.is_empty() { let m = std.bytes.load_u32_le(marks, i * 4); t.program = m & 0x8000 != 0 && (m >> 16) & 0x49 != 0 }
+        if hollow[i] { t.dir = empty >= plain.len() || !plain[empty]; empty += 1 } else {
+            if full >= sizes.len() { fail .Hurt }
+            if full > 0 && homes[full] != homes[full - 1] { at = 0 }
+            t.size = sizes[full]
+            t.stream = homes[full]
+            t.at = at
+            t.crc = checks[full]
+            at += t.size
+            full += 1
+        }
+        b.things.push(t)
+    }
+    if full != sizes.len() { fail .Hurt }
+}
+
+/// Where things go as they come out.
+pub enum Plate {
+    /// Down the wire, to whoever started this. See `engine.blood`.
+    Wire
+    /// Nowhere. Just counts what's good and what isn't.
+    Count { good: u64, bad: u64 }
+}
+priv fn Plate.start(mut p: Plate, t: Thing) -> bool needs { std.sys.Stdio } { if p is .Wire { send(head_for(t)) } else { true } }
+/// False when nobody's listening any more.
+priv fn Plate.bytes(mut p: Plate, b: [u8]) -> bool needs { std.sys.Stdio } {
+    if !(p is .Wire) || b.is_empty() { return true }
+    let n: Vec<u8> = []
+    n.push_u32_le(b.len().to_u32())
+    send(n) && send(b)
+}
+/// That's all of it, and whether it's what it should be.
+priv fn Plate.done(mut p: Plate, ok: bool) -> bool needs { std.sys.Stdio } {
+    match p {
+        .Wire => return send([0, 0, 0, 0, if ok { 'G' } else { 'B' }])
+        .Count { good, bad } => p = if ok { .Count { good: good + 1, bad: bad } } else { .Count { good: good, bad: bad + 1 } }
+    }
+    true
+}
+
+/// Hands over the things in `wanted`, which is a mark for each thing in the book.
+pub fn Book.serve(b: Book, wanted: [bool], mut plate: Plate) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Upset } {
+    for i in 0..b.things.len() { if wanted[i] && b.things[i].size == 0 { if !plate.start(b.things[i]) || !plate.done(true) { return } } }
+    let fd = try { std.sys.Fs.open(b.path, .Read)? } catch { _ => fail .Gone }
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let i: u64 = 0
+    while i < b.things.len() {
+        let t = b.things[i]
+        let j = i
+        let any = false
+        let to: u64 = 0
+        while j < b.things.len() && (b.things[j].size == 0 || b.things[j].stream == t.stream) {
+            if wanted[j] && b.things[j].size > 0 { any = true; to = b.things[j].at + b.things[j].size }
+            j += 1
+        }
+        if any { if !b.serve_run(fd, b.runs[t.stream], i, j, to, wanted, mut plate)? { return } }
+        i = j
+        if t.size == 0 && !any && j == i { i += 1 }
+    }
+}
+
+/// One stream's worth: things `i` to `j`, none of them needed past `to`.
+priv fn Book.serve_run(b: Book, fd: std.os.Fd, r: Run, first: u64, j: u64, to: u64, wanted: [bool], mut plate: Plate) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Upset } {
+    let width = std.num.clamp(std.tasks.Tasks.width(), 1, 16)
+    let link = Link { a: 0, b: 0, c: 0, d: 0 }
+    if !r.iv.is_empty() { link = Link.of(r.iv) }
+    let held: Vec<u8> = []
+    let got: u64 = 0
+    let made: u64 = 0
+    let spare: Vec<u8> = []
+    let ip: u32 = 0
+    let mask: u32 = 0
+    let i = first
+    let crc: u32 = 0
+    let open = false
+    let broken = false
+    while made < to && !broken {
+        // As many blocks as there are cores, reading more until there are.
+        let cuts: Vec<(u64, u64, u64)> = []
+        let p: u64 = 0
+        let ahead: u64 = 0
+        while cuts.len() < width {
+            if next_cut(held[p..]) is .Some(c) {
+                if c.makes > 1u64 << 27 || c.makes > r.whole - made - ahead { broken = true; break }
+                cuts.push((p, p + c.body, c.makes))
+                p += c.body
+                ahead += c.makes
+                continue
+            }
+            let n = std.num.min(r.packed - got, 1u64 << 22)
+            if n == 0 || (p < held.len() && held[p] == 0) { break }
+            if held.len() - p > 1u64 << 28 { broken = true; break }
+            let more = try { read_exact(fd, r.from + got, n)? } catch { _ => { broken = true; break } }
+            if b.key is .Some(k) { k.unlock(mut more, 0, mut link) }
+            held.push_bytes(more)
+            got += n
+        }
+        if cuts.is_empty() { broken = true; break }
+        // Blocks that hold nothing that's wanted can be stepped over, unless what follows leans on them.
+        let plan: Vec<(u64, u64, u64, bool)> = []
+        let at = made
+        for (x, y, n) in cuts {
+            let need = r.code
+            let k = i
+            while !need && k < j && b.things[k].at < at + n { if wanted[k] && b.things[k].size > 0 && b.things[k].at + b.things[k].size > at { need = true }; k += 1 }
+            plan.push((x, y, n, need))
+            at += n
+        }
+        let bits: [u8] = held
+        let blocks = std.tasks.par_map_dynamic(plan, 1) { c => if c.3 { unsqueeze(bits[c.0..c.1], c.2) } else { Option.Some([]) } }
+        for k in 0..plan.len() {
+            let n = plan[k].2
+            let .Some(data) = std.mem.replace(mut blocks[k], .None) else { broken = true; break }
+            let from = made
+            let all = n
+            if r.code {
+                let whole: Vec<u8> = std.mem.replace(mut spare, [])
+                from -= whole.len()
+                whole.push_bytes(data)
+                let done = straighten(mut whole, 0, ip, mut mask, false)
+                if made + n < r.whole { spare = whole[done..].to_vec(); whole.truncate(done) }
+                ip = ip.wrapping_add(done.to_u32())
+                data = whole
+                all = data.len()
+            }
+            made += n
+            // Deal it out to the things it belongs to.
+            let at = from
+            while at < from + all && i < j {
+                let t = b.things[i]
+                if t.size == 0 || t.at + t.size <= at { i += 1; continue }
+                let end = std.num.min(t.at + t.size, from + all)
+                if wanted[i] {
+                    if !open { let _ = plate.start(t); open = true; crc = 0 }
+                    let part = data[at - from..end - from]
+                    crc = std.hash.crc32_from(crc, part)
+                    if !plate.bytes(part) { return false }
+                    if end == t.at + t.size { let _ = plate.done(crc == t.crc); open = false }
+                }
+                if end == t.at + t.size { i += 1 }
+                at = end
+            }
+        }
+        held = held[p..].to_vec()
+    }
+    if broken {
+        // Whatever was under way or still to come can't be had.
+        while i < j {
+            if wanted[i] && b.things[i].size > 0 { if !open { let _ = plate.start(b.things[i]) }; if !plate.done(false) { return false }; open = false }
+            i += 1
+        }
+    }
+    true
+}

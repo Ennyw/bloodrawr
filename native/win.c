@@ -168,7 +168,7 @@ uint32_t blood_rawr_light(uint32_t want) {
 // Having one, and waiting for the other files, are M2AF's work:
 // https://github.com/Ennyw/bloodrawr/pull/4
 
-static const WCHAR *ENDINGS[] = {L".zip", L".rar", L".7z", L".tar", L".gz", L".tgz", L".xz", L".txz", L".bz2", L".tbz2", L".zst", L".tzst",
+static const WCHAR *ENDINGS[] = {L".rawr", L".zip", L".rar", L".7z", L".tar", L".gz", L".tgz", L".xz", L".txz", L".bz2", L".tbz2", L".zst", L".tzst",
                                  L".iso", L".cab", L".deb", L".lha", L".lzh", L".cpio", L".ar", L".jar", L".001", L".z"};
 
 static int put(const WCHAR *key, const WCHAR *name, const WCHAR *value) {
@@ -181,8 +181,9 @@ static const struct { const WCHAR *key, *label, *flag; int archives; } CHOICES[]
     {L"BloodRawr.1open", L"Open with BloodRawr", L"", 1},
     {L"BloodRawr.2here", L"Extract here", L"--unzip-here ", 1},
     {L"BloodRawr.3folder", L"Extract to a new folder", L"--unzip ", 1},
+    {L"BloodRawr.3rawr", L"Add to a .rawr", L"--rawr ", 0},
     {L"BloodRawr.4zip", L"Add to a ZIP", L"--zip ", 0},
-    {L"BloodRawr.5seal", L"Add to a ZIP with a password", L"--zip-locked ", 0},
+    {L"BloodRawr.5seal", L"Add with a password", L"--zip-locked ", 0},
 };
 static const WCHAR *PLACES[] = {L"Software\\Classes\\*\\shell\\", L"Software\\Classes\\Directory\\shell\\"};
 
@@ -198,18 +199,21 @@ static int put_choice(int place, int n, const WCHAR *only, const WCHAR *exe) {
 
 // Lets Windows offer BloodRawr for archives, under `Open with` and in Default apps. Which one opens them stays the person's choice.
 static const WCHAR *KIND = L"Software\\Classes\\BloodRawr.Archive", *ABOUT = L"Software\\BloodRawr\\Capabilities";
+static const WCHAR *OURS = L"Software\\Classes\\.rawr";
 static int put_kinds(const WCHAR *exe) {
     WCHAR command[MAX_PATH + 16], icon[MAX_PATH + 8], key[80];
     wcscpy(command, L"\""); wcscat(command, exe); wcscat(command, L"\" \"%1\"");
     wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
     int ok = put(KIND, NULL, L"Archive") && put(L"Software\\Classes\\BloodRawr.Archive\\DefaultIcon", NULL, icon)
         && put(L"Software\\Classes\\BloodRawr.Archive\\shell\\open\\command", NULL, command)
-        && put(ABOUT, L"ApplicationName", L"BloodRawr") && put(ABOUT, L"ApplicationDescription", L"Opens archives, and makes ZIPs")
+        && put(ABOUT, L"ApplicationName", L"BloodRawr") && put(ABOUT, L"ApplicationDescription", L"Opens archives, and makes ZIP and .rawr files")
         && put(L"Software\\RegisteredApplications", L"BloodRawr", ABOUT);
     for (size_t i = 0; ok && i < sizeof ENDINGS / sizeof *ENDINGS; i++) {
         wcscpy(key, L"Software\\Classes\\"); wcscat(key, ENDINGS[i]); wcscat(key, L"\\OpenWithProgids");
         ok = put(key, L"BloodRawr.Archive", L"") && put(L"Software\\BloodRawr\\Capabilities\\FileAssociations", ENDINGS[i], L"BloodRawr.Archive");
     }
+    // Nothing else makes these, so they open here unless somebody says otherwise.
+    ok = ok && put(OURS, NULL, L"BloodRawr.Archive");
     return ok;
 }
 
@@ -219,10 +223,13 @@ static void menu_off(void) {
         wcscpy(key, L"Software\\Classes\\"); wcscat(key, ENDINGS[i]); wcscat(key, L"\\OpenWithProgids");
         RegDeleteKeyValueW(HKEY_CURRENT_USER, key, L"BloodRawr.Archive");
     }
+    WCHAR whose[64];
+    DWORD n = sizeof whose;
+    if (!RegGetValueW(HKEY_CURRENT_USER, OURS, NULL, RRF_RT_REG_SZ, NULL, whose, &n) && !wcscmp(whose, L"BloodRawr.Archive")) RegDeleteTreeW(HKEY_CURRENT_USER, OURS);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"BloodRawr");
     RegDeleteTreeW(HKEY_CURRENT_USER, ABOUT);
     RegDeleteTreeW(HKEY_CURRENT_USER, KIND);
-    for (int p = 0; p < 2; p++) for (int n = -1; n < 5; n++) {
+    for (int p = 0; p < 2; p++) for (int n = -1; n < 6; n++) {
         // The first test builds had one entry that opened into the rest.
         WCHAR at[128];
         wcscpy(at, PLACES[p]); wcscat(at, n < 0 ? L"BloodRawr" : CHOICES[n].key);
@@ -237,8 +244,8 @@ static int menu_on(const WCHAR *exe) {
         wcscat(only, L"System.FileExtension:=\""); wcscat(only, ENDINGS[i]); wcscat(only, L"\"");
     }
     menu_off();
-    int ok = put_choice(1, 3, NULL, exe) && put_choice(1, 4, NULL, exe) && put_kinds(exe);
-    for (int n = 0; n < 5; n++) ok = ok && put_choice(0, n, only, exe);
+    int ok = put_choice(1, 3, NULL, exe) && put_choice(1, 4, NULL, exe) && put_choice(1, 5, NULL, exe) && put_kinds(exe);
+    for (int n = 0; n < 6; n++) ok = ok && put_choice(0, n, only, exe);
     if (!ok) menu_off();
     return ok;
 }
@@ -256,7 +263,7 @@ uint32_t blood_rawr_menu(uint32_t want) {
     // It's only a download, so it gets moved about. The menu follows it.
     // So does one that has since grown a choice.
     HKEY newest;
-    int whole = there && !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr.5seal", 0, KEY_READ, &newest);
+    int whole = there && !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr.3rawr", 0, KEY_READ, &newest);
     if (whole) RegCloseKey(newest);
     if (want > 1 && (!there || (whole && !_wcsicmp(icon, now)))) return there;
     if (want) there = menu_on(exe); else { menu_off(); there = 0; }

@@ -55,8 +55,10 @@ jobs:
       - name: Test and build
         shell: pwsh
         run: |
+          blood build bloodrawr.main --release --opt s -o BloodRawr.exe; if ($LASTEXITCODE) { exit 1 }
+          # The tests for `.rawr` files need the real thing to start.
+          $env:RAWR_ENGINE = (Resolve-Path BloodRawr.exe).Path
           blood test; if ($LASTEXITCODE) { exit 1 }
-          blood build bloodrawr.main --release --opt z -o BloodRawr.exe; if ($LASTEXITCODE) { exit 1 }
           cd mcp; blood test; if ($LASTEXITCODE) { exit 1 }
           blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp.exe; if ($LASTEXITCODE) { exit 1 }
       - name: Run it
@@ -82,6 +84,7 @@ jobs:
           Job '--unzip' @('Archive.zip')
           if (-not (Test-Path 'try\Archive\day one\diary.txt')) { throw "nothing was unzipped to a folder" }
           ./.github/open-with.ps1 -Archive "$here\Archive.zip" -Expect 'day one'
+          ./.github/rawr.ps1
           Start-Process -Wait -NoNewWindow ./BloodRawr.exe -ArgumentList '--pose', $here, '--headless-render', 'dist/windows.png', '--frames', '3'
           if (-not (Test-Path dist/windows.png)) { throw "no picture" }
           # The AI one reads a locked RAR with the right password, and not with a wrong one.
@@ -115,8 +118,8 @@ jobs:
         run: |
           # Blood only trusts headers that live beside the compiler it was given.
           export BLOOD_CC="$HOME/slim/bin/slim-clang"
-          blood test
           blood build bloodrawr.main --release --opt s --lto full -o BloodRawr
+          RAWR_ENGINE="$PWD/BloodRawr" blood test
           strip BloodRawr
           (cd mcp && blood test && blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp)
           strip bloodrawr-mcp; ldd bloodrawr-mcp

@@ -1,0 +1,8 @@
+/// `.rawr`: archives that heal themselves. A real 7z inside, with enough spare in it to mend what breaks.
+Package {
+    name: "rawr"
+    version: "1.0.0"
+    // No `.Net`, and no C: everything here is Blood.
+    caps: [.Fs, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process]
+}

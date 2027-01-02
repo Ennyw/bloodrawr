@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "engine.h"
 #include "locked.h"
 #include "many.h"
 #ifdef _WIN32
@@ -28,7 +29,7 @@ typedef char pc;
 // bzip2 calls this only when it has found a bug in itself.
 void bz_internal_error(int code) { (void)code; abort(); }
 
-enum { EXTRACT = 0, TEST = 1, PACK = 2, LIST = 3 };
+enum { EXTRACT = 0, TEST = 1, PACK = 2, LIST = 3, MEND = 4 };
 enum { BUSY = 0, DONE = 1, FAILED = 2, STOPPED = 3 };
 
 static struct {
@@ -683,11 +684,108 @@ static int locked_out(void) {
     return out;
 }
 
+// ---------------------------------------------------------------- `.rawr` files, which the Blood side sees to
+
+static int salvage;
+static int is_rawr(const char *path) {
+    size_t n = strlen(path);
+    const char *e = n > 5 ? path + n - 5 : "";
+    return e[0] == '.' && (e[1] | 32) == 'r' && (e[2] | 32) == 'a' && (e[3] | 32) == 'w' && (e[4] | 32) == 'r';
+}
+
+// What it said was wrong, after an `E`.
+static void hear_sorry(char *out, size_t cap) {
+    uint8_t b[4];
+    out[0] = 0;
+    if (!engine_hear(b, 4)) return;
+    size_t n = b[0] | b[1] << 8 | b[2] << 16 | (size_t)b[3] << 24;
+    if (n >= cap || !engine_hear(out, n)) n = 0;
+    out[n] = 0;
+}
+
+// Has the engine do something and waits, minding how far it's got. 1 when it did, 0 with `why` filled in, -1 when it has to be stopped or went missing.
+static int engine_job(const char *verb, const char *path, const char *into, const char *names) {
+    char said[480];
+    uint8_t b[8];
+    int ok = -1;
+    if (!engine_start(verb, path, into, secret ? secret : "", names)) { blame("trouble", NULL); return 0; }
+    while (!job.stop && engine_hear(b, 1)) {
+        if (b[0] == 'P' && engine_hear(b, 2)) job.permille = b[0] | b[1] << 8;
+        else if (b[0] == 'L' && engine_hear(b, 4)) job.skipped = b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+        else if (b[0] == 'Z') { ok = 1; break; }
+        else if (b[0] == 'E') { hear_sorry(said, sizeof said); blame(said, NULL); ok = 0; break; }
+        else break;
+    }
+    if (ok < 0) { engine_kill(); blame("trouble", NULL); }
+    engine_end();
+    return ok;
+}
+
+// Makes one, or mends one, at `out`, where there's nothing yet.
+static int engine_make(const char *verb, const char *path, const char *out, const char *names) {
+    pc *p = native(out);
+    int64_t size, when;
+    int dir, there = !p || look(p, &size, &when, &dir), ok = 0;
+    if (there) blame("write", NULL);
+    else {
+        if (!strcmp(verb, "mend")) { pc *from = native(path); if (from) read_note(from); free(from); }
+        ok = engine_job(verb, path, out, names);
+        // It clears up after itself, unless it was cut off.
+        if (ok < 0) drop_file(p);
+        // A mended download is still a download.
+        if (ok > 0 && !strcmp(verb, "mend")) write_note(p);
+    }
+    free(p);
+    return ok > 0;
+}
+
+// Opens one for reading. 1 when it did, 0 when it's some other kind of archive with that name, -1 with `why` filled in.
+static int engine_open(struct archive **a, int64_t *all) {
+    char said[480];
+    uint8_t b[8];
+    int64_t when;
+    int dir, r = 0;
+    pc *p = native(job.path);
+    *a = NULL;
+    if (!p || !look(p, all, &when, &dir)) { free(p); blame("gone", NULL); return -1; }
+    read_note(p);
+    free(p);
+    // Poking one is a chance to check the spare parts as well. Before unpacking all of one, it's worth knowing that it's
+    // whole, so that it can be healed before anything is written. When it's past that, whatever's still good comes out.
+    salvage = 0;
+    if ((job.kind == TEST || (job.kind == EXTRACT && !*job.names)) && (r = engine_job(job.kind == TEST ? "check" : "look", job.path, "", "")) < 1) {
+        if (r == 0 && !strcmp(job.why, "foreign")) { job.why[0] = 0; return 0; }
+        if (r < 0 || job.kind == TEST || strcmp(job.why, "beyond")) return -1;
+        salvage = 1;
+    }
+    job.permille = 0;
+    bare = NULL;
+    entry_no = 0;
+    if (!engine_start(job.kind == LIST ? "list" : "read", job.path, "", secret ? secret : "", job.names)) { blame("trouble", NULL); return -1; }
+    if (!engine_hear(b, 1) || (b[0] != 'K' && b[0] != 'E')) { engine_kill(); engine_end(); blame("damaged", NULL); return -1; }
+    if (b[0] == 'E') {
+        hear_sorry(said, sizeof said);
+        engine_end();
+        blame(said, NULL);
+        return strcmp(said, "foreign") ? -1 : 0;
+    }
+    if (!engine_hear(b, 8)) { engine_kill(); engine_end(); blame("damaged", NULL); return -1; }
+    if (job.kind != LIST) { *all = 0; for (int i = 7; i >= 0; i--) *all = *all << 8 | b[i]; }
+    *a = engine_archive(job.kind == LIST);
+    if (!*a) blame("memory", NULL);
+    return *a ? 1 : -1;
+}
+
 static int read_job(void) {
     rawr_just_listing = job.kind == LIST;
-    if (job.kind != LIST && locked_out()) return 0;
     int64_t all;
-    struct archive *a = open_archive(&all);
+    struct archive *a = NULL;
+    int ours = is_rawr(job.path) ? engine_open(&a, &all) : 0;
+    if (ours < 0) return 0;
+    if (!ours) {
+        if (job.kind != LIST && locked_out()) return 0;
+        a = open_archive(&all);
+    }
     if (!a) return 0;
     job.packed = all;
     if (job.kind == EXTRACT) {
@@ -701,7 +799,7 @@ static int read_job(void) {
         if (!made) { blame("mkdir", NULL); archive_read_free(a); return 0; }
     }
     struct archive_entry *e;
-    int r = 0, ok = 1;
+    int r = 0, ok = 1, lost = 0;
     list.n = 0;
     while (ok && !job.stop && (r = next(a, &e)) > 0) {
         if (archive_format(a) == ARCHIVE_FORMAT_RAW && archive_filter_count(a) < 2) { blame("Unrecognized archive format", NULL); ok = 0; break; }
@@ -721,10 +819,17 @@ static int read_job(void) {
             else if (job.kind == EXTRACT) ok = unpack(a, e, name, twin, dir, all);
             else if (plain && !twin) ok = pour(a, NULL, name, all);
         }
+        if (!ok && ours && salvage && !job.stop && !strncmp(job.why, "data: crc", 9)) { lost++; ok = 1; }
         free(twin);
         free(name);
     }
     archive_read_free(a);
+    if (lost && ok && r == 0) {
+        char many[16];
+        snprintf(many, sizeof many, "%d", lost);
+        blame("lost", many);
+        return 0;
+    }
     return ok && r == 0;
 }
 
@@ -836,6 +941,7 @@ static int pack_one(struct archive *a, struct archive_entry *e, const char *path
 }
 
 static int pack_job(void) {
+    if (is_rawr(job.path)) return engine_make("make", "", job.path, job.names);
     if (!make_plan() || job.stop) return 0;
     struct archive *a = archive_write_new();
     struct archive_entry *e = archive_entry_new2(a);
@@ -882,7 +988,7 @@ static void *work(void *unused)
 #endif
 {
     (void)unused;
-    int ok = job.kind == PACK ? pack_job() : read_job();
+    int ok = job.kind == PACK ? pack_job() : job.kind == MEND ? engine_make("mend", job.path, job.into, "") : read_job();
     if (!ok && job.kind == EXTRACT && job.made_into) {
         // Goes only when nothing was put in it.
         pc *p = native(job.into);
@@ -894,7 +1000,7 @@ static void *work(void *unused)
 }
 
 // Asks the job to stop at the next chance. It has when `state` says so.
-void blood_rawr_stop(void) { job.stop = 1; }
+void blood_rawr_stop(void) { job.stop = 1; if (job.state == BUSY) engine_kill(); }
 
 // How the job is doing, once it's finished or after waiting this long.
 uint32_t blood_rawr_state(uint32_t wait_ms) {

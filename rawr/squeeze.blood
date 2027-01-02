@@ -1,0 +1,869 @@
+/// Squeezing: an LZMA2 encoder. Each block stands alone, so every core can have one.
+///
+/// It looks for what's been said before with sorted trees, works out the cheapest way to say a few thousand bytes at a
+/// time, then writes that down with a range coder. The bits are the same as 7-Zip's and xz's, so they can read them.
+namespace rawr
+
+// Where each kind of probability lives in the one list of them.
+const P_MATCH: u64 = 0
+const P_REP: u64 = 192
+const P_G0: u64 = 204
+const P_G1: u64 = 216
+const P_G2: u64 = 228
+const P_LONG: u64 = 240
+const P_SLOT: u64 = 432
+const P_ALIGN: u64 = 688
+const P_LEN: u64 = 704
+const P_REPLEN: u64 = 1218
+const P_SPEC: u64 = 1732
+const P_LIT: u64 = 2628
+const P_ALL: u64 = 8772
+
+const PROPS: u8 = 93
+const HALF: u16 = 1024
+const LONGEST: u64 = 273
+/// How far ahead it plans.
+const PLAN: u64 = 2048
+/// How many positions' matches are looked up at once.
+const AHEAD: u64 = 8192
+const NEVER: u32 = 0x3fffffff
+const LIT: u32 = 0xffffffff
+const HASH4: u64 = 22
+const HASH3: u64 = 16
+
+/// How hard to look.
+@derive(Copy)
+pub struct Effort {
+    pub depth: u64 = 4
+    pub nice: u64 = 32
+    /// Takes the best-looking thing to say next, rather than planning ahead. About three times as quick, and a little bigger.
+    pub quick: bool = true
+}
+
+// ---------------------------------------------------------------- what things cost
+
+priv fn make_costs() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..128u64 {
+        let w: u64 = (i << 4) + 8
+        let bits: u64 = 0
+        for _k in 0..4u64 {
+            w = w * w
+            bits = bits << 1
+            while w >= 65536 { w = w >> 1; bits += 1 }
+        }
+        out.push((((11u64 << 4) - 15) - bits).to_u32())
+    }
+    out
+}
+
+@inline(always)
+priv fn cost(costs: [u32], p: u16, bit: u32) -> u32 {
+    let at: u32 = (p.to_u32() ^ (0u32.wrapping_sub(bit) & 2047)) >> 4
+    costs[(at & 127).to_u64()]
+}
+
+priv fn tree_cost(costs: [u32], probs: [u16], base: u64, bits: u64, value: u64) -> u32 {
+    let total: u32 = 0
+    let m = value | (1u64 << bits)
+    while m != 1 {
+        total += cost(costs, probs[base + (m >> 1)], (m & 1).to_u32())
+        m = m >> 1
+    }
+    total
+}
+
+/// The prices that are worth working out once for every plan.
+struct Costs {
+    bit: Vec<u32>
+    /// [which of the two][position & 3][length - 2]
+    len: Vec<u32>
+    slot: Vec<u32>
+    near: Vec<u32>
+    align: Vec<u32>
+}
+
+priv fn Costs.new() -> Costs {
+    Costs { bit: make_costs(), len: Vec.filled<u32>(2 * 4 * 272, 0), slot: Vec.filled<u32>(256, 0), near: Vec.filled<u32>(512, 0), align: Vec.filled<u32>(16, 0) }
+}
+
+priv fn Costs.refresh(mut c: Costs, probs: [u16]) {
+    for which in 0..2u64 {
+        let base = if which == 0 { P_LEN } else { P_REPLEN }
+        let a0 = cost(c.bit, probs[base], 0)
+        let a1 = cost(c.bit, probs[base], 1)
+        let b0 = a1 + cost(c.bit, probs[base + 1], 0)
+        let b1 = a1 + cost(c.bit, probs[base + 1], 1)
+        for ps in 0..4u64 {
+            let to = which * 1088 + ps * 272
+            for i in 0..8u64 { c.len[to + i] = a0 + tree_cost(c.bit, probs, base + 2 + ps * 8, 3, i) }
+            for i in 0..8u64 { c.len[to + 8 + i] = b0 + tree_cost(c.bit, probs, base + 130 + ps * 8, 3, i) }
+            if ps == 0 { for i in 0..256u64 { c.len[to + 16 + i] = b1 + tree_cost(c.bit, probs, base + 258, 8, i) } } else {
+                for i in 0..256u64 { let v = c.len[which * 1088 + 16 + i]; c.len[to + 16 + i] = v }
+            }
+        }
+    }
+    for ls in 0..4u64 {
+        for s in 0..64u64 {
+            let p = tree_cost(c.bit, probs, P_SLOT + ls * 64, 6, s)
+            if s >= 14 { p += ((s / 2 - 5) * 16).to_u32() }
+            c.slot[ls * 64 + s] = p
+        }
+        for d in 0..128u64 {
+            let s = slot_of(d.to_u32())
+            let p = c.slot[ls * 64 + s]
+            if s >= 4 {
+                let n = s / 2 - 1
+                let low = d - ((2 | (s & 1)) << n)
+                let m: u64 = 1
+                for k in 0..n {
+                    let bit = (low >> k) & 1
+                    p += cost(c.bit, probs[P_SPEC + s * 64 + m], bit.to_u32())
+                    m = (m << 1) | bit
+                }
+            }
+            c.near[ls * 128 + d] = p
+        }
+    }
+    for a in 0..16u64 {
+        let p: u32 = 0
+        let m: u64 = 1
+        for k in 0..4u64 {
+            let bit = (a >> k) & 1
+            p += cost(c.bit, probs[P_ALIGN + m], bit.to_u32())
+            m = (m << 1) | bit
+        }
+        c.align[a] = p
+    }
+}
+
+/// Which of the 64 sizes of distance this is.
+@inline(always)
+priv fn slot_of(d: u32) -> u64 {
+    if d < 4 { return d.to_u64() }
+    let n = 31 - d.leading_zeros().to_u64()
+    (n << 1) + ((d.to_u64() >> (n - 1)) & 1)
+}
+
+@inline(always)
+priv fn away_cost(c: Costs, d: u32, len: u64) -> u32 {
+    let ls = if len < 6 { len - 2 } else { 3u64 }
+    if d < 128 { c.near[ls * 128 + d.to_u64()] } else { c.slot[ls * 64 + slot_of(d)] + c.align[(d & 15).to_u64()] }
+}
+
+// ---------------------------------------------------------------- the range coder
+
+struct Coder { low: u64, range: u32, cache: u8, waiting: u64, out: Vec<u8>, n: u64 }
+
+priv fn Coder.start(mut r: Coder) { r.low = 0; r.range = 0xffffffff; r.cache = 0; r.waiting = 1; r.n = 0 }
+
+@inline(never)
+priv fn Coder.shift(mut r: Coder) {
+    if r.low < 0xff000000 || r.low > 0xffffffff {
+        let carry = (r.low >> 32).to_u8()
+        let c = r.cache
+        while r.waiting > 0 {
+            r.out[r.n] = c.wrapping_add(carry)
+            r.n += 1
+            c = 0xff
+            r.waiting -= 1
+        }
+        r.cache = ((r.low >> 24) & 255).to_u8()
+    }
+    r.waiting += 1
+    r.low = (r.low & 0xffffff) << 8
+}
+
+@inline(always) @overflow(wrap)
+priv fn Coder.bit(mut r: Coder, mut probs: [u16], at: u64, bit: u32) {
+    let p = probs[at].to_u32()
+    let bound = (r.range >> 11) * p
+    if bit == 0 {
+        r.range = bound
+        probs[at] = (p + ((2048 - p) >> 5)).to_u16()
+    } else {
+        r.low = r.low + bound.to_u64()
+        r.range = r.range - bound
+        probs[at] = (p - (p >> 5)).to_u16()
+    }
+    if r.range < 0x1000000 { r.range = r.range << 8; r.shift() }
+}
+
+@overflow(wrap)
+priv fn Coder.plain(mut r: Coder, value: u32, bits: u64) {
+    let k = bits
+    while k > 0 {
+        k -= 1
+        r.range = r.range >> 1
+        if (value >> k.to_u32()) & 1 == 1 { r.low = r.low + r.range.to_u64() }
+        if r.range < 0x1000000 { r.range = r.range << 8; r.shift() }
+    }
+}
+
+priv fn Coder.tree(mut r: Coder, mut probs: [u16], base: u64, bits: u64, value: u64) {
+    let m: u64 = 1
+    let k = bits
+    while k > 0 {
+        k -= 1
+        let b = (value >> k) & 1
+        r.bit(mut probs, base + m, b.to_u32())
+        m = (m << 1) | b
+    }
+}
+
+priv fn Coder.back_tree(mut r: Coder, mut probs: [u16], base: u64, bits: u64, value: u64) {
+    let m: u64 = 1
+    for k in 0..bits {
+        let b = (value >> k) & 1
+        r.bit(mut probs, base + m, b.to_u32())
+        m = (m << 1) | b
+    }
+}
+
+priv fn Coder.finish(mut r: Coder) { for _i in 0..5u64 { r.shift() } }
+
+priv fn Coder.length(mut r: Coder, mut probs: [u16], base: u64, len: u64, ps: u64) {
+    let l = len - 2
+    if l < 8 { r.bit(mut probs, base, 0); r.tree(mut probs, base + 2 + ps * 8, 3, l) }
+    else {
+        r.bit(mut probs, base, 1)
+        if l < 16 { r.bit(mut probs, base + 1, 0); r.tree(mut probs, base + 130 + ps * 8, 3, l - 8) }
+        else { r.bit(mut probs, base + 1, 1); r.tree(mut probs, base + 258, 8, l - 16) }
+    }
+}
+
+// ---------------------------------------------------------------- finding what's been said before
+
+/// Trees of places that started with the same few bytes. Positions are kept one up, so 0 means nothing.
+struct Finder {
+    four: Vec<u32>
+    three: Vec<u32>
+    two: Vec<u32>
+    /// Two for each position: what sorts before it, and after.
+    tree: Vec<u32>
+    /// The next position to look at.
+    at: u64
+    /// Where `first` starts, and for each position after it where its matches are in `pairs`.
+    base: u64
+    first: Vec<u32>
+    lens: Vec<u32>
+    dists: Vec<u32>
+}
+
+priv fn Finder.new(size: u64) -> Finder {
+    Finder { four: Vec.filled<u32>(1u64 << HASH4, 0), three: Vec.filled<u32>(1u64 << HASH3, 0), two: Vec.filled<u32>(65536, 0), tree: Vec.filled<u32>(size * 2, 0)
+        at: 0, base: 0, first: Vec.filled<u32>(AHEAD + 1, 0), lens: Vec.with_capacity<u32>(65536), dists: Vec.with_capacity<u32>(65536) }
+}
+
+@inline(always)
+priv fn same(src: [u8], a: u64, b: u64, from: u64, most: u64) -> u64 {
+    let n = from
+    while n + 8 <= most {
+        let x = std.bytes.load_u64_le(src, a + n) ^ std.bytes.load_u64_le(src, b + n)
+        if x != 0 { return n + (x.trailing_zeros() >> 3) }
+        n += 8
+    }
+    while n < most && src[a + n] == src[b + n] { n += 1 }
+    n
+}
+
+@inline(always)
+priv fn same2(a: [u8], b: [u8], from: u64) -> u64 {
+    let n = from
+    let most = std.num.min(a.len(), b.len())
+    while n + 8 <= most {
+        let x = std.bytes.load_u64_le(a, n) ^ std.bytes.load_u64_le(b, n)
+        if x != 0 { return n + (x.trailing_zeros() >> 3) }
+        n += 8
+    }
+    while n < most && a[n] == b[n] { n += 1 }
+    n
+}
+
+/// Looks up the matches for the next lot of positions.
+@overflow(wrap)
+priv fn Finder.look(mut f: Finder, src: [u8], e: Effort) {
+    f.base = f.at
+    f.lens.clear()
+    f.dists.clear()
+    let end = std.num.min(f.at + AHEAD, src.len())
+    let p = f.at
+    while p < end {
+        f.first[p - f.base] = f.lens.len().to_u32()
+        let most = std.num.min(LONGEST, src.len() - p)
+        if most >= 4 {
+            let v = std.bytes.load_u32_le(src, p)
+            let h2 = (v & 0xffff).to_u64()
+            let h3 = (((v & 0xffffff) * 2654435761u32) >> 16).to_u64()
+            let h4 = ((v * 2654435761u32) >> 10).to_u64()
+            let c2 = f.two[h2]
+            let c3 = f.three[h3]
+            let c4 = f.four[h4]
+            let now = (p + 1).to_u32()
+            f.two[h2] = now
+            f.three[h3] = now
+            f.four[h4] = now
+            let best: u64 = 1
+            if c2 != 0 {
+                let q = c2.to_u64() - 1
+                let n = same(src, q, p, 0, most)
+                if n >= 2 && p - q <= 65536 { best = n; f.lens.push(n.to_u32()); f.dists.push((p - q - 1).to_u32()) }
+            }
+            if c3 != 0 && c3 != c2 && best < most {
+                let q = c3.to_u64() - 1
+                let n = same(src, q, p, 0, most)
+                if n > best && n >= 3 { best = n; f.lens.push(n.to_u32()); f.dists.push((p - q - 1).to_u32()) }
+            }
+            // Every place seen so far sits in a tree, sorted by what follows it. This one goes in at the top, and on the way
+            // down the two halves are sorted around it, which passes all its closest matches.
+            let c = c4
+            let left = e.depth
+            let hi: u64 = p * 2 + 1
+            let lo: u64 = p * 2
+            let hi_n: u64 = 0
+            let lo_n: u64 = 0
+            let src_p = src[p..p + most]
+            while true {
+                if c == 0 || left == 0 { f.tree[hi] = 0; f.tree[lo] = 0; break }
+                left -= 1
+                let q = c.to_u64() - 1
+                let n = std.num.min(hi_n, lo_n)
+                let src_q = src[q..q + most]
+                if src_q[n] == src_p[n] {
+                    n = same2(src_q, src_p, n + 1)
+                    if n > best {
+                        best = n
+                        f.lens.push(n.to_u32())
+                        f.dists.push((p - q - 1).to_u32())
+                    }
+                    if n >= most || n >= e.nice {
+                        let a = f.tree[q * 2]
+                        let b = f.tree[q * 2 + 1]
+                        f.tree[lo] = a
+                        f.tree[hi] = b
+                        break
+                    }
+                }
+                if src_q[n] < src_p[n] { f.tree[lo] = c; lo = q * 2 + 1; c = f.tree[lo]; lo_n = n }
+                else { f.tree[hi] = c; hi = q * 2; c = f.tree[hi]; hi_n = n }
+            }
+        }
+        p += 1
+    }
+    f.first[p - f.base] = f.lens.len().to_u32()
+    f.at = p
+}
+
+/// The quick way to look: each place only remembers the last one that started the same.
+@overflow(wrap)
+priv fn Finder.glance(mut f: Finder, src: [u8], e: Effort) {
+    f.base = f.at
+    f.lens.clear()
+    f.dists.clear()
+    let end = std.num.min(f.at + AHEAD, src.len())
+    let p = f.at
+    while p < end {
+        f.first[p - f.base] = f.lens.len().to_u32()
+        let most = std.num.min(LONGEST, src.len() - p)
+        if most >= 4 {
+            let v = std.bytes.load_u32_le(src, p)
+            let h2 = (v & 0xffff).to_u64()
+            let h3 = (((v & 0xffffff) * 2654435761u32) >> 16).to_u64()
+            let h4 = ((v * 2654435761u32) >> 10).to_u64()
+            let c2 = f.two[h2]
+            let c3 = f.three[h3]
+            let c = f.four[h4]
+            let now = (p + 1).to_u32()
+            f.two[h2] = now
+            f.three[h3] = now
+            f.four[h4] = now
+            f.tree[p] = c
+            let best: u64 = 1
+            if c2 != 0 && p + 1 - c2.to_u64() <= 128 {
+                let q = c2.to_u64() - 1
+                let n = same(src, q, p, 0, most)
+                if n >= 2 { best = n; f.lens.push(n.to_u32()); f.dists.push((p - q - 1).to_u32()) }
+            }
+            if c3 != 0 && c3 != c2 && p + 1 - c3.to_u64() <= 16384 {
+                let q = c3.to_u64() - 1
+                let n = same(src, q, p, 0, most)
+                if n > best && n >= 3 { best = n; f.lens.push(n.to_u32()); f.dists.push((p - q - 1).to_u32()) }
+            }
+            if best < 3 { best = 3 }
+            let left = e.depth
+            while c != 0 && left > 0 && best < most {
+                left -= 1
+                let q = c.to_u64() - 1
+                if std.bytes.load_u32_le(src, q + best - 3) == std.bytes.load_u32_le(src, p + best - 3) && std.bytes.load_u32_le(src, q) == v {
+                    let n = same(src, q, p, 4, most)
+                    if n > best {
+                        best = n
+                        f.lens.push(n.to_u32())
+                        f.dists.push((p - q - 1).to_u32())
+                        if n >= e.nice { break }
+                    }
+                }
+                c = f.tree[q]
+            }
+            // Inside something long, the rest of it is as good as anything there is to find.
+            if best >= e.nice {
+                let to = std.num.min(p + best - 1, end)
+                let d = f.dists[f.dists.len() - 1]
+                let left = best.to_u32()
+                p += 1
+                while p < to {
+                    f.first[p - f.base] = f.lens.len().to_u32()
+                    left -= 1
+                    f.lens.push(left)
+                    f.dists.push(d)
+                    if src.len() - p >= 4 {
+                        let h = ((std.bytes.load_u32_le(src, p) * 2654435761u32) >> 10).to_u64()
+                        f.tree[p] = f.four[h]
+                        f.four[h] = (p + 1).to_u32()
+                    }
+                    p += 1
+                }
+                continue
+            }
+        }
+        p += 1
+    }
+    f.first[p - f.base] = f.lens.len().to_u32()
+    f.at = p
+}
+
+/// The longest match at a place, and how far back it is, settling for a slightly shorter one that's much nearer.
+@inline(always)
+priv fn Finder.best(f: Finder, at: u64, most: u64) -> (u64, u32) {
+    let k = f.first[at - f.base].to_u64()
+    let n = f.first[at - f.base + 1].to_u64()
+    if k == n { return (0, 0) }
+    n -= 1
+    let len = f.lens[n].to_u64()
+    let d = f.dists[n]
+    while n > k && len == f.lens[n - 1].to_u64() + 1 && d >> 7 > f.dists[n - 1] { n -= 1; len = f.lens[n].to_u64(); d = f.dists[n] }
+    if len == 2 && d >= 128 { return (0, 0) }
+    (std.num.min(len, most), d)
+}
+
+// ---------------------------------------------------------------- planning
+
+/// One place in a plan: the cheapest way found to get there, and how things stand once there.
+struct Plan {
+    price: Vec<u32>
+    from: Vec<u32>
+    /// `LIT`, a repeat (0 to 3), or a distance and four.
+    how: Vec<u32>
+    /// When it isn't 0, that step was only this long, and then came one plain byte and a repeat of the same distance.
+    mid: Vec<u32>
+    state: Vec<u8>
+    r0: Vec<u32>, r1: Vec<u32>, r2: Vec<u32>, r3: Vec<u32>
+    /// The steps to take, last one first.
+    lens: Vec<u32>
+    hows: Vec<u32>
+}
+
+priv fn Plan.new() -> Plan {
+    let n = PLAN + LONGEST + 2
+    Plan { price: Vec.filled<u32>(n, 0), from: Vec.filled<u32>(n, 0), how: Vec.filled<u32>(n, 0), mid: Vec.filled<u32>(n, 0), state: Vec.filled<u8>(n, 0), r0: Vec.filled<u32>(n, 0), r1: Vec.filled<u32>(n, 0), r2: Vec.filled<u32>(n, 0), r3: Vec.filled<u32>(n, 0), lens: [], hows: [] }
+}
+
+@inline(always)
+priv fn after_lit(s: u8) -> u8 { if s < 4 { 0 } else if s < 10 { s - 3 } else { s - 6 } }
+
+pub struct Squeezer {
+    probs: Vec<u16>
+    rc: Coder
+    costs: Costs
+    find: Finder
+    plan: Plan
+    state: u8
+    r0: u32, r1: u32, r2: u32, r3: u32
+}
+
+pub fn Squeezer.new(size: u64) -> Squeezer {
+    Squeezer { probs: Vec.filled<u16>(P_ALL, HALF), rc: Coder { low: 0, range: 0, cache: 0, waiting: 0, out: Vec.filled<u8>(70000, 0), n: 0 }, costs: Costs.new(), find: Finder.new(size), plan: Plan.new(), state: 0, r0: 0, r1: 0, r2: 0, r3: 0 }
+}
+
+priv fn Squeezer.forget(mut z: Squeezer) {
+    for i in 0..z.probs.len() { z.probs[i] = HALF }
+    z.state = 0
+    z.r0 = 0; z.r1 = 0; z.r2 = 0; z.r3 = 0
+}
+
+@inline(always)
+priv fn lit_base(src: [u8], at: u64) -> u64 {
+    let before: u64 = if at == 0 { 0 } else { src[at - 1].to_u64() }
+    P_LIT + (before >> 5) * 768
+}
+
+priv fn lit_cost(costs: [u32], probs: [u16], src: [u8], at: u64, state: u8, rep: u32) -> u32 {
+    let base = lit_base(src, at)
+    let sym = src[at].to_u64() | 256
+    let total: u32 = 0
+    if state < 7 {
+        while sym != 1 { total += cost(costs, probs[base + (sym >> 1)], (sym & 1).to_u32()); sym = sym >> 1 }
+    } else {
+        let was = src[at - rep.to_u64() - 1].to_u64()
+        let m: u64 = 1
+        let offs: u64 = 256
+        let k: u64 = 8
+        while k > 0 {
+            k -= 1
+            was = was << 1
+            let b = (sym >> k) & 1
+            let wb = was & offs
+            total += cost(costs, probs[base + offs + wb + m], b.to_u32())
+            m = (m << 1) | b
+            offs = if b == 1 { wb } else { offs & ~was }
+        }
+    }
+    total
+}
+
+/// A match that stops at one different byte often carries on after it. This prices the whole run: `len` bytes said
+/// with `how`, then a plain byte, then a repeat of `back`. When `len` is 0, the plain byte comes first.
+@inline(always)
+priv fn Squeezer.beyond(mut z: Squeezer, src: [u8], here: u64, i: u64, end: u64, len: u64, back: u32, how: u32, state: u8, price: u32) {
+    let next = here + len + 1
+    if i + len + 3 > end || next <= back.to_u64() { return }
+    let q = next - back.to_u64() - 1
+    if src[q] != src[next] || src[q + 1] != src[next + 1] { return }
+    let most = std.num.min(LONGEST, end - i - len - 1)
+    let n = same(src, q, next, 2, most)
+    let st = state
+    let total = price
+    if len > 0 {
+        total += cost(z.costs.bit, z.probs[P_MATCH + st.to_u64() * 16 + ((next - 1) & 3)], 0) + lit_cost(z.costs.bit, z.probs, src, next - 1, st, back)
+        st = after_lit(st)
+    }
+    let sx = st.to_u64()
+    let ps = next & 3
+    total += cost(z.costs.bit, z.probs[P_MATCH + sx * 16 + ps], 1) + cost(z.costs.bit, z.probs[P_REP + sx], 1) + cost(z.costs.bit, z.probs[P_G0 + sx], 0) + cost(z.costs.bit, z.probs[P_LONG + sx * 16 + ps], 1) + z.costs.len[1088 + ps * 272 + n - 2]
+    let to = i + len + 1 + n
+    if total < z.plan.price[to] {
+        z.plan.price[to] = total
+        z.plan.from[to] = i.to_u32()
+        z.plan.how[to] = how
+        z.plan.mid[to] = if len == 0 { 1 } else { len.to_u32() }
+    }
+}
+
+/// The quick way to plan: one thing at a time, with a look at whether the next place has something better.
+priv fn Squeezer.leap(mut z: Squeezer, src: [u8], at: u64, e: Effort) -> (u64, u32) {
+    let end = z.find.at
+    let most = std.num.min(LONGEST, end - at)
+    if most < 2 { return (1, LIT) }
+    let rep: u64 = 0
+    let which: u32 = 0
+    let reps: [u32; 4] = [z.r0, z.r1, z.r2, z.r3]
+    for r in 0..4u64 {
+        let back = reps[r].to_u64() + 1
+        if at < back || src[at - back] != src[at] || src[at - back + 1] != src[at + 1] { continue }
+        let n = same(src, at - back, at, 2, most)
+        if n > rep { rep = n; which = r.to_u32() }
+    }
+    if rep >= e.nice { return (rep, which) }
+    let (len, d) = z.find.best(at, most)
+    if len >= e.nice { return (len, d + 4) }
+    // Something at a distance that's been used lately costs far less to say.
+    if rep >= 2 && (rep + 1 >= len || (rep + 2 >= len && d >= 512) || (rep + 3 >= len && d >= 32768)) { return (rep, which) }
+    if len < 2 || most <= 2 {
+        let back = z.r0.to_u64() + 1
+        if at >= back && src[at - back] == src[at] { return (1, 0) }
+        return (1, LIT)
+    }
+    let (next, nd) = z.find.best(at + 1, most - 1)
+    if next >= 2 && ((next >= len && nd < d) || (next == len + 1 && !(nd >> 7 > d)) || next > len + 1 || (next + 1 >= len && len >= 3 && d >> 7 > nd)) { return (1, LIT) }
+    let limit = std.num.max(len - 1, 2)
+    for r in 0..4u64 {
+        let back = reps[r].to_u64() + 1
+        if at + 1 < back || limit + 1 > most { continue }
+        if same(src, at + 1 - back, at + 1, 0, limit) >= limit { return (1, LIT) }
+    }
+    (len, d + 4)
+}
+
+/// Works out the cheapest way to say what comes next, and leaves the steps in `plan`.
+priv fn Squeezer.think(mut z: Squeezer, src: [u8], at: u64, e: Effort) {
+    z.costs.refresh(z.probs)
+    let end = std.num.min(PLAN, std.num.min(src.len() - at, z.find.at - at))
+    for i in 1..end + 1 { z.plan.price[i] = NEVER }
+    z.plan.price[0] = 0
+    z.plan.state[0] = z.state
+    z.plan.r0[0] = z.r0; z.plan.r1[0] = z.r1; z.plan.r2[0] = z.r2; z.plan.r3[0] = z.r3
+    let goal = end
+    let leap: u64 = 0
+    let leap_how: u32 = 0
+    let i: u64 = 0
+    while i < end {
+        // How things stand here, from the step that got here cheapest.
+        if i > 0 {
+            let f = z.plan.from[i].to_u64()
+            let how = z.plan.how[i]
+            let s = z.plan.state[f]
+            let mid = z.plan.mid[i].to_u64()
+            let (a, b, c, d) = (z.plan.r0[f], z.plan.r1[f], z.plan.r2[f], z.plan.r3[f])
+            if how == LIT { z.plan.state[i] = after_lit(s); z.plan.r0[i] = a; z.plan.r1[i] = b; z.plan.r2[i] = c; z.plan.r3[i] = d }
+            else if how >= 4 { z.plan.state[i] = if s < 7 { 7 } else { 10 }; z.plan.r0[i] = how - 4; z.plan.r1[i] = a; z.plan.r2[i] = b; z.plan.r3[i] = c }
+            else {
+                z.plan.state[i] = if i - f == 1 { if s < 7 { 9 } else { 11 } } else if s < 7 { 8 } else { 11 }
+                if how == 0 { z.plan.r0[i] = a; z.plan.r1[i] = b; z.plan.r2[i] = c; z.plan.r3[i] = d }
+                else if how == 1 { z.plan.r0[i] = b; z.plan.r1[i] = a; z.plan.r2[i] = c; z.plan.r3[i] = d }
+                else if how == 2 { z.plan.r0[i] = c; z.plan.r1[i] = a; z.plan.r2[i] = b; z.plan.r3[i] = d }
+                else { z.plan.r0[i] = d; z.plan.r1[i] = a; z.plan.r2[i] = b; z.plan.r3[i] = c }
+            }
+            if mid != 0 { z.plan.state[i] = 8 }
+        }
+        let here = at + i
+        let ps = here & 3
+        let s = z.plan.state[i]
+        let sx = s.to_u64()
+        let base = z.plan.price[i]
+        let most = std.num.min(LONGEST, end - i)
+        let reps: [u32; 4] = [z.plan.r0[i], z.plan.r1[i], z.plan.r2[i], z.plan.r3[i]]
+        let pm = z.probs[P_MATCH + sx * 16 + ps]
+        // One byte, as it is.
+        let p1 = base + cost(z.costs.bit, pm, 0) + lit_cost(z.costs.bit, z.probs, src, here, s, reps[0])
+        if p1 < z.plan.price[i + 1] { z.plan.price[i + 1] = p1; z.plan.from[i + 1] = i.to_u32(); z.plan.how[i + 1] = LIT; z.plan.mid[i + 1] = 0 }
+        z.beyond(src, here, i, end, 0, reps[0], LIT, after_lit(s), p1)
+        let m1 = base + cost(z.costs.bit, pm, 1)
+        let pr = z.probs[P_REP + sx]
+        let rep1 = m1 + cost(z.costs.bit, pr, 1)
+        let g0 = z.probs[P_G0 + sx]
+        let g00 = rep1 + cost(z.costs.bit, g0, 0)
+        let pl = z.probs[P_LONG + sx * 16 + ps]
+        // The same byte as last time's distance says.
+        if here > reps[0].to_u64() && src[here - reps[0].to_u64() - 1] == src[here] {
+            let p = g00 + cost(z.costs.bit, pl, 0)
+            if p < z.plan.price[i + 1] { z.plan.price[i + 1] = p; z.plan.from[i + 1] = i.to_u32(); z.plan.how[i + 1] = 0; z.plan.mid[i + 1] = 0 }
+        }
+        if most >= 2 {
+            let longest_rep: u64 = 1
+            for r in 0..4u64 {
+                let back = reps[r].to_u64() + 1
+                if here < back { continue }
+                let n = same(src, here - back, here, 0, most)
+                if n < 2 { continue }
+                let p = if r == 0 { g00 + cost(z.costs.bit, pl, 1) } else {
+                    let q = rep1 + cost(z.costs.bit, g0, 1)
+                    let g1 = z.probs[P_G1 + sx]
+                    if r == 1 { q + cost(z.costs.bit, g1, 0) } else {
+                        let g2 = z.probs[P_G2 + sx]
+                        q + cost(z.costs.bit, g1, 1) + cost(z.costs.bit, g2, (r - 2).to_u32())
+                    }
+                }
+                if n >= e.nice && n > leap { leap = n; leap_how = r.to_u32() }
+                for l in 2..n + 1 {
+                    let t = p + z.costs.len[1088 + ps * 272 + l - 2]
+                    if t < z.plan.price[i + l] { z.plan.price[i + l] = t; z.plan.from[i + l] = i.to_u32(); z.plan.how[i + l] = r.to_u32(); z.plan.mid[i + l] = 0 }
+                }
+                if n > longest_rep { longest_rep = n }
+                z.beyond(src, here, i, end, n, reps[r], r.to_u32(), if s < 7 { 8 } else { 11 }, p + z.costs.len[1088 + ps * 272 + n - 2])
+            }
+            if leap == 0 {
+                let m0 = m1 + cost(z.costs.bit, pr, 0)
+                let k = z.find.first[here - z.find.base].to_u64()
+                let stop = z.find.first[here - z.find.base + 1].to_u64()
+                let l = 2u64
+                while k < stop {
+                    let n = std.num.min(z.find.lens[k].to_u64(), most)
+                    let d = z.find.dists[k]
+                    if n >= e.nice && k + 1 == stop { leap = n; leap_how = d + 4 }
+                    while l <= n {
+                        let t = m0 + z.costs.len[ps * 272 + l - 2] + away_cost(z.costs, d, l)
+                        if t < z.plan.price[i + l] { z.plan.price[i + l] = t; z.plan.from[i + l] = i.to_u32(); z.plan.how[i + l] = d + 4; z.plan.mid[i + l] = 0 }
+                        l += 1
+                    }
+                    z.beyond(src, here, i, end, n, d, d + 4, if s < 7 { 7 } else { 10 }, m0 + z.costs.len[ps * 272 + n - 2] + away_cost(z.costs, d, n))
+                    k += 1
+                }
+            }
+            // Something this long is worth taking at once.
+            if leap > 0 { goal = i; break }
+        }
+        i += 1
+    }
+    z.plan.lens.clear()
+    z.plan.hows.clear()
+    if leap > 0 { z.plan.lens.push(leap.to_u32()); z.plan.hows.push(leap_how) }
+    while goal > 0 {
+        let f = z.plan.from[goal].to_u64()
+        let mid = z.plan.mid[goal]
+        let how = z.plan.how[goal]
+        if mid == 0 { z.plan.lens.push((goal - f).to_u32()); z.plan.hows.push(how) } else {
+            let plain: u32 = if how == LIT { 0 } else { 1 }
+            z.plan.lens.push((goal - f).to_u32() - mid - plain)
+            z.plan.hows.push(0)
+            z.plan.lens.push(1)
+            z.plan.hows.push(LIT)
+            if how != LIT { z.plan.lens.push(mid); z.plan.hows.push(how) }
+        }
+        goal = f
+    }
+}
+
+// ---------------------------------------------------------------- writing it down
+
+priv fn Squeezer.say(mut z: Squeezer, src: [u8], at: u64, len: u64, how: u32) {
+    let ps = at & 3
+    let sx = z.state.to_u64()
+    if how == LIT {
+        z.rc.bit(mut z.probs, P_MATCH + sx * 16 + ps, 0)
+        let base = lit_base(src, at)
+        let sym = src[at].to_u64()
+        if z.state < 7 { z.rc.tree(mut z.probs, base, 8, sym) } else {
+            let was = src[at - z.r0.to_u64() - 1].to_u64()
+            let m: u64 = 1
+            let offs: u64 = 256
+            let k: u64 = 8
+            while k > 0 {
+                k -= 1
+                was = was << 1
+                let b = (sym >> k) & 1
+                let wb = was & offs
+                z.rc.bit(mut z.probs, base + offs + wb + m, b.to_u32())
+                m = (m << 1) | b
+                offs = if b == 1 { wb } else { offs & ~was }
+            }
+        }
+        z.state = after_lit(z.state)
+        return
+    }
+    z.rc.bit(mut z.probs, P_MATCH + sx * 16 + ps, 1)
+    if how >= 4 {
+        let d = how - 4
+        z.rc.bit(mut z.probs, P_REP + sx, 0)
+        z.rc.length(mut z.probs, P_LEN, len, ps)
+        let ls = if len < 6 { len - 2 } else { 3u64 }
+        let s = slot_of(d)
+        z.rc.tree(mut z.probs, P_SLOT + ls * 64, 6, s)
+        if s >= 4 {
+            let n = s / 2 - 1
+            let low = d.to_u64() - ((2 | (s & 1)) << n)
+            if s < 14 { z.rc.back_tree(mut z.probs, P_SPEC + s * 64, n, low) } else {
+                z.rc.plain((low >> 4).to_u32(), n - 4)
+                z.rc.back_tree(mut z.probs, P_ALIGN, 4, low & 15)
+            }
+        }
+        z.r3 = z.r2; z.r2 = z.r1; z.r1 = z.r0; z.r0 = d
+        z.state = if z.state < 7 { 7 } else { 10 }
+        return
+    }
+    z.rc.bit(mut z.probs, P_REP + sx, 1)
+    if how == 0 {
+        z.rc.bit(mut z.probs, P_G0 + sx, 0)
+        z.rc.bit(mut z.probs, P_LONG + sx * 16 + ps, if len == 1 { 0 } else { 1 })
+        if len == 1 { z.state = if z.state < 7 { 9 } else { 11 }; return }
+    } else {
+        z.rc.bit(mut z.probs, P_G0 + sx, 1)
+        let d = z.r1
+        if how == 1 { z.rc.bit(mut z.probs, P_G1 + sx, 0) } else {
+            z.rc.bit(mut z.probs, P_G1 + sx, 1)
+            z.rc.bit(mut z.probs, P_G2 + sx, how - 2)
+            if how == 2 { d = z.r2 } else { d = z.r3; z.r3 = z.r2 }
+            z.r2 = z.r1
+        }
+        z.r1 = z.r0
+        z.r0 = d
+    }
+    z.rc.length(mut z.probs, P_REPLEN, len, ps)
+    z.state = if z.state < 7 { 8 } else { 11 }
+}
+
+/// Whether every byte turns up about as often as every other, as they do in things that are squeezed already.
+priv fn is_noise(src: [u8]) -> bool {
+    let many = Vec.filled<u64>(256, 0)
+    for b in src { many[b.to_u64()] += 1 }
+    let sum: u64 = 0
+    for n in many { sum += n * n }
+    sum * 256 * 100 < src.len() * src.len() * 106
+}
+
+/// Squeezes a block, as LZMA2 pieces without the end mark.
+pub fn Squeezer.block(mut z: Squeezer, src: [u8], e: Effort, mut out: Vec<u8>) {
+    z.forget()
+    z.find.at = 0
+    z.find.base = 0
+    for i in 0..z.find.four.len() { z.find.four[i] = 0 }
+    for i in 0..z.find.three.len() { z.find.three[i] = 0 }
+    for i in 0..z.find.two.len() { z.find.two[i] = 0 }
+    z.plan.lens.clear()
+    z.plan.hows.clear()
+    let at: u64 = 0
+    // 3 starts a new dictionary, 1 forgets the probabilities, 0 carries on.
+    let fresh: u64 = 3
+    while at < src.len() {
+        let start = at
+        // Photos, films and other archives won't get any smaller. Telling early saves most of the time.
+        if z.plan.lens.is_empty() && at == z.find.at && src.len() - at >= 65536 && is_noise(src[at..at + 65536]) {
+            let seen = false
+            while z.find.at < at + 65536 && !seen {
+                let light = Effort { depth: 4, nice: e.nice, quick: e.quick }
+                if e.quick { z.find.glance(src, light) } else { z.find.look(src, light) }
+                for l in z.find.lens { if l >= 24 { seen = true } }
+            }
+            // Anything that's come up before is still worth saying so, so squeezing takes over from there.
+            let n = (if seen { z.find.base } else { z.find.at }) - at
+            if n > 0 {
+                out.push(if fresh == 3 { 1 } else { 2 })
+                out.push((((n - 1) >> 8) & 255).to_u8())
+                out.push(((n - 1) & 255).to_u8())
+                out.push_bytes(src[at..at + n])
+                at += n
+                if fresh == 3 { fresh = 2 } else if fresh == 0 { fresh = 1 }
+                z.forget()
+                continue
+            }
+        }
+        z.rc.start()
+        while at < src.len() && at - start < 2097152 - 300 && z.rc.n + z.rc.waiting < 65536 - 64 {
+            if z.plan.lens.is_empty() {
+                if at == z.find.at { if e.quick { z.find.glance(src, e) } else { z.find.look(src, e) } }
+                if e.quick {
+                    let (len, how) = z.leap(src, at, e)
+                    z.say(src, at, len, how)
+                    at += len
+                    continue
+                }
+                z.think(src, at, e)
+            }
+            let k = z.plan.lens.len() - 1
+            let len = z.plan.lens[k].to_u64()
+            let how = z.plan.hows[k]
+            z.plan.lens.truncate(k)
+            z.plan.hows.truncate(k)
+            z.say(src, at, len, how)
+            at += len
+        }
+        z.rc.finish()
+        let n = at - start
+        if z.rc.n < n {
+            let c = z.rc.n - 1
+            out.push((0x80 | (fresh << 5) | ((n - 1) >> 16)).to_u8())
+            out.push((((n - 1) >> 8) & 255).to_u8())
+            out.push(((n - 1) & 255).to_u8())
+            out.push((c >> 8).to_u8())
+            out.push((c & 255).to_u8())
+            if fresh >= 2 { out.push(PROPS) }
+            out.push_bytes(z.rc.out[0..z.rc.n])
+            fresh = 0
+        } else {
+            // It wouldn't squeeze, so it goes in as it is.
+            let from = start
+            while from < at {
+                let take = std.num.min(at - from, 65536)
+                out.push(if fresh == 3 { 1 } else { 2 })
+                out.push(((take - 1) >> 8).to_u8())
+                out.push(((take - 1) & 255).to_u8())
+                out.push_bytes(src[from..from + take])
+                if fresh == 3 { fresh = 2 }
+                from += take
+            }
+            if fresh == 0 { fresh = 1 }
+            z.forget()
+            z.plan.lens.clear()
+            z.plan.hows.clear()
+        }
+    }
+}

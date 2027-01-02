@@ -1,0 +1,204 @@
+/// Unsqueezing: the other half of `squeeze.blood`. Takes LZMA2 and gives back what went in.
+///
+/// None of it trusts what it's given. Anything that doesn't add up gives `false`, whatever the bytes say.
+namespace rawr
+
+struct Un { range: u32, code: u32, at: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn Un.bit(mut u: Un, src: [u8], mut probs: [u16], i: u64) -> u32 {
+    let p = probs[i].to_u32()
+    let bound = (u.range >> 11) * p
+    let out: u32 = 0
+    if u.code < bound {
+        u.range = bound
+        probs[i] = (p + ((2048 - p) >> 5)).to_u16()
+    } else {
+        u.range = u.range - bound
+        u.code = u.code - bound
+        probs[i] = (p - (p >> 5)).to_u16()
+        out = 1
+    }
+    if u.range < 0x1000000 {
+        u.range = u.range << 8
+        u.code = (u.code << 8) | (if u.at < src.len() { src[u.at].to_u32() } else { 0 })
+        u.at += 1
+    }
+    out
+}
+
+@inline(always)
+priv fn Un.tree(mut u: Un, src: [u8], mut probs: [u16], base: u64, bits: u64) -> u64 {
+    let m: u64 = 1
+    for _k in 0..bits { m = (m << 1) | u.bit(src, mut probs, base + m).to_u64() }
+    m - (1u64 << bits)
+}
+
+@inline(always)
+priv fn Un.back_tree(mut u: Un, src: [u8], mut probs: [u16], base: u64, bits: u64) -> u64 {
+    let m: u64 = 1
+    let out: u64 = 0
+    for k in 0..bits {
+        let b = u.bit(src, mut probs, base + m).to_u64()
+        m = (m << 1) | b
+        out = out | (b << k)
+    }
+    out
+}
+
+@inline(always)
+priv fn Un.length(mut u: Un, src: [u8], mut probs: [u16], base: u64, ps: u64) -> u64 {
+    if u.bit(src, mut probs, base) == 0 { return 2 + u.tree(src, mut probs, base + 2 + ps * 8, 3) }
+    if u.bit(src, mut probs, base + 1) == 0 { return 10 + u.tree(src, mut probs, base + 130 + ps * 8, 3) }
+    18 + u.tree(src, mut probs, base + 258, 8)
+}
+
+@overflow(wrap)
+priv fn Un.plain(mut u: Un, src: [u8], bits: u64) -> u64 {
+    let out: u64 = 0
+    for _k in 0..bits {
+        u.range = u.range >> 1
+        out = out << 1
+        if u.code >= u.range { u.code = u.code - u.range; out = out | 1 }
+        if u.range < 0x1000000 {
+            u.range = u.range << 8
+            u.code = (u.code << 8) | (if u.at < src.len() { src[u.at].to_u32() } else { 0 })
+            u.at += 1
+        }
+    }
+    out
+}
+
+/// What carries on from one piece to the next.
+struct Past { state: u8, r0: u64, r1: u64, r2: u64, r3: u64 }
+
+/// Undoes one piece: `src` is exactly its squeezed bytes, and `out[at..to]` is what it makes.
+priv fn piece(src: [u8], mut probs: [u16], mut past: Past, mut out: [u8], from: u64, to: u64) -> bool {
+    if src.len() < 5 || src[0] != 0 { return false }
+    let u = Un { range: 0xffffffff, code: std.bytes.load_u32_le(src, 1).swap_bytes(), at: 5 }
+    let state = past.state
+    let r0 = past.r0
+    let r1 = past.r1
+    let r2 = past.r2
+    let r3 = past.r3
+    let at = from
+    while at < to {
+        let ps = at & 3
+        let sx = state.to_u64()
+        if u.bit(src, mut probs, P_MATCH + sx * 16 + ps) == 0 {
+            let before: u64 = if at == 0 { 0 } else { out[at - 1].to_u64() }
+            let base = P_LIT + (before >> 5) * 768
+            let m: u64 = 1
+            if state >= 7 {
+                if r0 >= at { return false }
+                let was = out[at - r0 - 1].to_u64()
+                let offs: u64 = 256
+                while m < 256 {
+                    was = was << 1
+                    let wb = was & offs
+                    let b = u.bit(src, mut probs, base + offs + wb + m).to_u64()
+                    m = (m << 1) | b
+                    offs = if b == 1 { wb } else { offs & ~was }
+                }
+            } else { while m < 256 { m = (m << 1) | u.bit(src, mut probs, base + m).to_u64() } }
+            out[at] = (m & 255).to_u8()
+            at += 1
+            state = after_lit(state)
+            continue
+        }
+        let len: u64 = 0
+        if u.bit(src, mut probs, P_REP + sx) == 0 {
+            r3 = r2; r2 = r1; r1 = r0
+            len = u.length(src, mut probs, P_LEN, ps)
+            let ls = if len < 6 { len - 2 } else { 3u64 }
+            let s = u.tree(src, mut probs, P_SLOT + ls * 64, 6)
+            if s < 4 { r0 = s } else {
+                let n = s / 2 - 1
+                let top = (2 | (s & 1)) << n
+                if s < 14 { r0 = top + u.back_tree(src, mut probs, P_SPEC + s * 64, n) } else {
+                    r0 = top + (u.plain(src, n - 4) << 4)
+                    r0 += u.back_tree(src, mut probs, P_ALIGN, 4)
+                }
+            }
+            state = if state < 7 { 7 } else { 10 }
+        } else {
+            if u.bit(src, mut probs, P_G0 + sx) == 0 {
+                if u.bit(src, mut probs, P_LONG + sx * 16 + ps) == 0 {
+                    if r0 >= at { return false }
+                    out[at] = out[at - r0 - 1]
+                    at += 1
+                    state = if state < 7 { 9 } else { 11 }
+                    continue
+                }
+            } else {
+                let d = r1
+                if u.bit(src, mut probs, P_G1 + sx) == 1 {
+                    if u.bit(src, mut probs, P_G2 + sx) == 0 { d = r2 } else { d = r3; r3 = r2 }
+                    r2 = r1
+                }
+                r1 = r0
+                r0 = d
+            }
+            len = u.length(src, mut probs, P_REPLEN, ps)
+            state = if state < 7 { 8 } else { 11 }
+        }
+        if r0 >= at || len > to - at { return false }
+        let q = at - r0 - 1
+        if r0 >= 7 {
+            // Far enough apart to go eight at a time.
+            let k: u64 = 0
+            while k + 8 <= len { std.bytes.store_u64_le_slice(mut out, at + k, std.bytes.load_u64_le(out, q + k)); k += 8 }
+            while k < len { out[at + k] = out[q + k]; k += 1 }
+        } else { for k in 0..len { out[at + k] = out[q + k] } }
+        at += len
+    }
+    past = Past { state: state, r0: r0, r1: r1, r2: r2, r3: r3 }
+    // The last piece of the code is always nought, which is how you can tell nothing went missing.
+    u.code == 0 && u.at == src.len()
+}
+
+/// One piece's measurements: how long its head is, how long its body is, and how much it makes.
+@derive(Copy)
+struct Cut { head: u64, body: u64, makes: u64, new: bool }
+
+/// Reads the head of the piece at the start of `b`. `None` when it's nonsense or there isn't all of it.
+priv fn cut_of(b: [u8]) -> Option<Cut> {
+    if b.len() < 3 { return .None }
+    let c = b[0].to_u64()
+    if c == 1 || c == 2 { let n = (b[1].to_u64() << 8) + b[2].to_u64() + 1; return .Some(Cut { head: 3, body: n, makes: n, new: c == 1 }) }
+    if c < 0x80 || b.len() < 5 { return .None }
+    .Some(Cut { head: if c >= 0xc0 { 6 } else { 5 }, body: (b[3].to_u64() << 8) + b[4].to_u64() + 1, makes: ((c & 31) << 16) + (b[1].to_u64() << 8) + b[2].to_u64() + 1, new: c >= 0xe0 })
+}
+
+/// Unsqueezes pieces that stand alone: the first starts a new dictionary. They must make exactly `whole` bytes.
+pub fn unsqueeze(src: [u8], whole: u64) -> Option<Vec<u8>> {
+    let out = Vec.filled<u8>(whole, 0)
+    let probs = Vec.filled<u16>(P_ALL, HALF)
+    let past = Past { state: 0, r0: 0, r1: 0, r2: 0, r3: 0 }
+    let at: u64 = 0
+    let p: u64 = 0
+    // Until there are probabilities to use, nothing can use them.
+    let ready = false
+    while p < src.len() {
+        let cut = cut_of(src[p..])?
+        if src.len() - p < cut.head + cut.body || whole - at < cut.makes || (p == 0 && !cut.new) { return .None }
+        let c = src[p]
+        let body = src[p + cut.head..p + cut.head + cut.body]
+        if c < 0x80 {
+            for k in 0..cut.body { out[at + k] = body[k] }
+        } else {
+            if c >= 0xc0 && src[p + 5] != PROPS { return .None }
+            if c >= 0xa0 {
+                for i in 0..probs.len() { probs[i] = HALF }
+                past = Past { state: 0, r0: 0, r1: 0, r2: 0, r3: 0 }
+            }
+            if c >= 0xc0 { ready = true }
+            if !ready { return .None }
+            // It can only look back as far as the last new dictionary, and there's only ever one in here.
+            if !piece(body, mut probs, mut past, mut out, at, at + cut.makes) { return .None }
+        }
+        at += cut.makes
+        p += cut.head + cut.body
+    }
+    if at == whole { .Some(out) } else { .None }
+}

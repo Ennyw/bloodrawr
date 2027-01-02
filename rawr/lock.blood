@@ -1,0 +1,164 @@
+/// The lock: AES-256 in CBC, with a key that takes half a million rounds of SHA-256 to work out. It's the one 7z uses.
+namespace rawr
+
+pub struct Key { round: Vec<u32>, undo: Vec<u32>, t: Vec<u32>, d: Vec<u32>, box_: Vec<u8>, unbox: Vec<u8> }
+
+const ROUNDS: u64 = 19
+
+/// Works out the key from a password, its salt first.
+pub fn key_from(password: str, salt: [u8]) -> Key {
+    let units = std.utf16.utf8_to_utf16(password)
+    // The salt, the password and a count, over and over, hashed in one go.
+    let one: Vec<u8> = []
+    one.push_bytes(salt)
+    for u in units { one.push((u & 255).to_u8()); one.push((u >> 8).to_u8()) }
+    let base = one.len()
+    for _i in 0..8u64 { one.push(0) }
+    let many: Vec<u8> = []
+    for _i in 0..64u64 { many.push_bytes(one) }
+    let h = std.crypto.Sha256.new()
+    let n: u64 = 0
+    while n < 1u64 << ROUNDS {
+        for k in 0..64u64 {
+            let at = k * one.len() + base
+            let v = n + k
+            many[at] = (v & 255).to_u8()
+            many[at + 1] = ((v >> 8) & 255).to_u8()
+            many[at + 2] = ((v >> 16) & 255).to_u8()
+        }
+        h.update(many)
+        n += 64
+    }
+    Key.new(h.finish())
+}
+
+priv fn twice(v: u32) -> u32 { ((v << 1) ^ ((v >> 7) * 0x1b)) & 255 }
+priv fn times(v: u32, by: u32) -> u32 {
+    let a = v
+    let b = by
+    let out: u32 = 0
+    while b != 0 { if b & 1 == 1 { out = out ^ a }; a = twice(a); b = b >> 1 }
+    out
+}
+@inline(always)
+priv fn spin(v: u32, n: u32) -> u32 { (v >> n) | (v << (32 - n)) }
+
+pub fn Key.new(key: [u8]) -> Key {
+    let box_ = Vec.filled<u8>(256, 0x63)
+    let unbox = Vec.filled<u8>(256, 0)
+    let p: u32 = 1
+    let q: u32 = 1
+    while true {
+        p = p ^ twice(p)
+        q = (q ^ (q << 1)) & 255
+        q = (q ^ (q << 2)) & 255
+        q = (q ^ (q << 4)) & 255
+        if q & 0x80 != 0 { q = q ^ 0x09 }
+        let x = (q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4)) & 255
+        box_[p.to_u64()] = (x ^ 0x63).to_u8()
+        if p == 1 { break }
+    }
+    for i in 0..256u64 { unbox[box_[i].to_u64()] = i.to_u8() }
+    let t: Vec<u32> = []
+    let d: Vec<u32> = []
+    for i in 0..256u64 {
+        let v = box_[i].to_u32()
+        t.push((twice(v) << 24) | (v << 16) | (v << 8) | times(v, 3))
+        let u = unbox[i].to_u32()
+        d.push((times(u, 14) << 24) | (times(u, 9) << 16) | (times(u, 13) << 8) | times(u, 11))
+    }
+    let w: Vec<u32> = []
+    for i in 0..8u64 { w.push((key[i * 4].to_u32() << 24) | (key[i * 4 + 1].to_u32() << 16) | (key[i * 4 + 2].to_u32() << 8) | key[i * 4 + 3].to_u32()) }
+    let c: u32 = 1
+    for i in 8..60u64 {
+        let v = w[i - 1]
+        if i % 8 == 0 { v = sub(box_, spin(v, 24)) ^ (c << 24); c = twice(c) } else if i % 8 == 4 { v = sub(box_, v) }
+        let n = w[i - 8] ^ v
+        w.push(n)
+    }
+    let undo: Vec<u32> = []
+    for r in 0..15u64 {
+        for k in 0..4u64 {
+            let v = w[(14 - r) * 4 + k]
+            if r > 0 && r < 14 {
+                let s = sub(box_, v)
+                v = d[(s >> 24).to_u64()] ^ spin(d[((s >> 16) & 255).to_u64()], 8) ^ spin(d[((s >> 8) & 255).to_u64()], 16) ^ spin(d[(s & 255).to_u64()], 24)
+            }
+            undo.push(v)
+        }
+    }
+    Key { round: w, undo: undo, t: t, d: d, box_: box_, unbox: unbox }
+}
+
+@inline(always)
+priv fn sub(b: [u8], v: u32) -> u32 {
+    (b[(v >> 24).to_u64()].to_u32() << 24) | (b[((v >> 16) & 255).to_u64()].to_u32() << 16) | (b[((v >> 8) & 255).to_u64()].to_u32() << 8) | b[(v & 255).to_u64()].to_u32()
+}
+@inline(always)
+priv fn big(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at).swap_bytes() }
+@inline(always)
+priv fn step(t: [u32], a: u32, b: u32, c: u32, d: u32, k: u32) -> u32 {
+    t[(a >> 24).to_u64()] ^ spin(t[((b >> 16) & 255).to_u64()], 8) ^ spin(t[((c >> 8) & 255).to_u64()], 16) ^ spin(t[(d & 255).to_u64()], 24) ^ k
+}
+@inline(always)
+priv fn last(b: [u8], x: u32, y: u32, z: u32, w: u32, k: u32) -> u32 {
+    ((b[(x >> 24).to_u64()].to_u32() << 24) | (b[((y >> 16) & 255).to_u64()].to_u32() << 16) | (b[((z >> 8) & 255).to_u64()].to_u32() << 8) | b[(w & 255).to_u64()].to_u32()) ^ k
+}
+
+/// What a chain of blocks carries from one to the next.
+@derive(Copy)
+pub struct Link { pub a: u32, pub b: u32, pub c: u32, pub d: u32 }
+pub fn Link.of(iv: [u8]) -> Link { Link { a: big(iv, 0), b: big(iv, 4), c: big(iv, 8), d: big(iv, 12) } }
+
+/// Locks whole blocks in place, carrying on from `link`.
+pub fn Key.lock(k: Key, mut data: Vec<u8>, from: u64, mut link: Link) {
+    let w: [u32] = k.round
+    let t: [u32] = k.t
+    let at = from
+    while at + 16 <= data.len() {
+        let a = big(data, at) ^ link.a ^ w[0]
+        let b = big(data, at + 4) ^ link.b ^ w[1]
+        let c = big(data, at + 8) ^ link.c ^ w[2]
+        let d = big(data, at + 12) ^ link.d ^ w[3]
+        for r in 1..14u64 {
+            let e = step(t, a, b, c, d, w[r * 4])
+            let f = step(t, b, c, d, a, w[r * 4 + 1])
+            let g = step(t, c, d, a, b, w[r * 4 + 2])
+            d = step(t, d, a, b, c, w[r * 4 + 3])
+            a = e; b = f; c = g
+        }
+        link = Link { a: last(k.box_, a, b, c, d, w[56]), b: last(k.box_, b, c, d, a, w[57]), c: last(k.box_, c, d, a, b, w[58]), d: last(k.box_, d, a, b, c, w[59]) }
+        data.put_u32_be(at, link.a)
+        data.put_u32_be(at + 4, link.b)
+        data.put_u32_be(at + 8, link.c)
+        data.put_u32_be(at + 12, link.d)
+        at += 16
+    }
+}
+
+/// Undoes it.
+pub fn Key.unlock(k: Key, mut data: Vec<u8>, from: u64, mut link: Link) {
+    let w: [u32] = k.undo
+    let t: [u32] = k.d
+    let at = from
+    while at + 16 <= data.len() {
+        let was = Link { a: big(data, at), b: big(data, at + 4), c: big(data, at + 8), d: big(data, at + 12) }
+        let a = was.a ^ w[0]
+        let b = was.b ^ w[1]
+        let c = was.c ^ w[2]
+        let d = was.d ^ w[3]
+        for r in 1..14u64 {
+            let e = step(t, a, d, c, b, w[r * 4])
+            let f = step(t, b, a, d, c, w[r * 4 + 1])
+            let g = step(t, c, b, a, d, w[r * 4 + 2])
+            d = step(t, d, c, b, a, w[r * 4 + 3])
+            a = e; b = f; c = g
+        }
+        data.put_u32_be(at, last(k.unbox, a, d, c, b, w[56]) ^ link.a)
+        data.put_u32_be(at + 4, last(k.unbox, b, a, d, c, w[57]) ^ link.b)
+        data.put_u32_be(at + 8, last(k.unbox, c, b, a, d, w[58]) ^ link.c)
+        data.put_u32_be(at + 12, last(k.unbox, d, c, b, a, w[59]) ^ link.d)
+        link = was
+        at += 16
+    }
+}

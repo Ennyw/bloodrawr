@@ -1,0 +1,447 @@
+/// Healing. The file is cut into slices, and the slices are dealt out into hands. Every hand carries a few spare slices, worked
+/// out with Reed-Solomon codes, and each spare can stand in for any one that's lost. Neighbours are always in different
+/// hands, so one long scratch costs each of them only a little.
+///
+/// The spares sit in the middle of the archive, in a gap that 7z readers step over. Each says how the whole thing is laid
+/// out, so any one that survives is enough to start from.
+namespace rawr
+
+const MARK: [u8; 8] = b"RAWRheal"
+const TAIL: [u8; 8] = b"RAWRtail"
+const HEAD: u64 = 64
+/// The most slices in a hand, and spares for it: eight fit in one 64-bit word.
+const HAND: u64 = 128
+const SPARES: u64 = 8
+
+/// How a file is cut up. `front` is everything before the gap, `back` everything after it.
+@derive(Copy, Eq)
+pub struct Shape { pub front: u64, pub back: u64, pub slice: u64, pub spares: u64 }
+
+/// Divides, rounding up.
+priv fn up(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+pub fn Shape.of(front: u64, back: u64, percent: u64) -> Shape {
+    let all = front + back
+    let slice: u64 = 64
+    while slice < 1024 && all / slice > 64 { slice = slice * 2 }
+    while slice < 1048576 && all / slice > 16384 { slice = slice * 2 }
+    let s = Shape { front: front, back: back, slice: slice, spares: SPARES }
+    let hand = up(s.count(), s.hands())
+    Shape { spares: std.num.clamp(up(hand * percent, 100), 2, SPARES), ..s }
+}
+priv fn Shape.fronts(s: Shape) -> u64 { up(s.front, s.slice) }
+pub fn Shape.count(s: Shape) -> u64 { s.fronts() + up(s.back, s.slice) }
+pub fn Shape.hands(s: Shape) -> u64 { std.num.max(up(s.count(), HAND), 1) }
+/// How many of the records it takes to hold a check for every slice.
+priv fn Shape.lists(s: Shape) -> u64 { up(s.count(), s.slice / 4) }
+priv fn Shape.records(s: Shape) -> u64 { s.lists() * 3 + s.hands() * s.spares }
+/// The size of the gap.
+pub fn Shape.gap(s: Shape) -> u64 { s.records() * (HEAD + s.slice) + HEAD }
+/// Where slice `i` is in the file, and how much of it there is.
+pub fn Shape.spot(s: Shape, i: u64) -> (u64, u64) {
+    let f = s.fronts()
+    if i < f { (i * s.slice, std.num.min(s.slice, s.front - i * s.slice)) } else {
+        let at = (i - f) * s.slice
+        (s.front + s.gap() + at, std.num.min(s.slice, s.back - at))
+    }
+}
+/// What record `r` holds: a list of checks (0, which one) or a spare (1, its row and hand). Three copies of the lists are spread out.
+priv fn Shape.record(s: Shape, r: u64) -> (u8, u64) {
+    let c = s.lists()
+    let half = s.hands() * ((s.spares + 1) / 2)
+    if r < c { (0, r) } else if r < c + half { (1, r - c) } else if r < c * 2 + half { (0, r - c - half) }
+    else if r < c * 2 + s.hands() * s.spares { (1, r - c * 2) } else { (0, r - c * 2 - s.hands() * s.spares) }
+}
+
+// ---------------------------------------------------------------- arithmetic where adding is xor
+
+pub struct Field { exp: Vec<u8>, log: Vec<u8> }
+pub fn Field.new() -> Field {
+    let exp = Vec.filled<u8>(512, 0)
+    let log = Vec.filled<u8>(256, 0)
+    let x: u32 = 1
+    for i in 0..255u64 {
+        exp[i] = x.to_u8()
+        exp[i + 255] = x.to_u8()
+        log[x.to_u64()] = i.to_u8()
+        x = x << 1
+        if x > 255 { x = x ^ 0x11d }
+    }
+    Field { exp: exp, log: log }
+}
+pub fn Field.mul(f: Field, a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 { return 0 }
+    f.exp[f.log[a.to_u64()].to_u64() + f.log[b.to_u64()].to_u64()]
+}
+pub fn Field.inv(f: Field, a: u8) -> u8 { f.exp[255 - f.log[a.to_u64()].to_u64()] }
+/// What slice `i` of a hand counts for in spare `row`. Any square cut out of this table can be undone.
+pub fn Field.weight(f: Field, row: u64, i: u64) -> u8 { f.inv((200 + row).to_u8() ^ i.to_u8()) }
+
+/// For each slice of a hand and each byte, what it adds to all eight spares, one in each byte of a word.
+priv fn Field.words(f: Field) -> Vec<u64> {
+    let out = Vec.filled<u64>(HAND * 256, 0)
+    for i in 0..HAND {
+        for b in 0..256u64 {
+            let w: u64 = 0
+            for row in 0..SPARES { w = w | (f.mul(b.to_u8(), f.weight(row, i)).to_u64() << (row * 8)) }
+            out[i * 256 + b] = w
+        }
+    }
+    out
+}
+
+/// Adds a slice to the sums for its hand.
+priv fn mix(mut sums: [u64], table: [u64], slice: [u8]) {
+    let t = table[0..256]
+    let n = std.num.min(sums.len(), slice.len())
+    for k in 0..n { sums[k] = sums[k] ^ t[slice[k].to_u64()] }
+}
+
+// ---------------------------------------------------------------- putting it in
+
+priv fn head_of(s: Shape, mark: [u8], r: u64, check: u32) -> Vec<u8> {
+    let (kind, _) = s.record(r)
+    let h = Vec.with_capacity<u8>(HEAD)
+    h.push_bytes(mark)
+    h.push(1)
+    h.push(s.spares.to_u8())
+    h.push((63 - s.slice.leading_zeros()).to_u8())
+    h.push(kind)
+    h.push_u32_le(r.to_u32())
+    h.push_u64_le(s.front)
+    h.push_u64_le(s.back)
+    h.push_u64_le(s.gap())
+    h.push_u32_le(check)
+    while h.len() < HEAD - 4 { h.push(0) }
+    h.push_u32_le(std.hash.crc32(h))
+    h
+}
+
+/// Reads a record's head: how the file is laid out, which record it is, and the check on what follows.
+priv fn read_head(h: [u8], mark: [u8]) -> Option<(Shape, u64, u32)> {
+    if h.len() < HEAD || std.bytes.cmp(h[0..8], mark) != .Equal || h[8] != 1 { return .None }
+    if std.bytes.load_u32_le(h, HEAD - 4) != std.hash.crc32(h[0..HEAD - 4]) { return .None }
+    if h[10] < 6 || h[10] > 20 || h[9] < 2 || h[9].to_u64() > SPARES { return .None }
+    let s = Shape { front: std.bytes.load_u64_le(h, 16), back: std.bytes.load_u64_le(h, 24), slice: 1u64 << h[10].to_u64(), spares: h[9].to_u64() }
+    if s.front > 1u64 << 50 || s.back > 1u64 << 40 || s.count() == 0 || s.gap() != std.bytes.load_u64_le(h, 32) { return .None }
+    .Some((s, std.bytes.load_u32_le(h, 12).to_u64(), std.bytes.load_u32_le(h, 40)))
+}
+
+struct Hand { checks: Vec<u32>, spares: Vec<u8> }
+
+/// Reads `want` bytes from `at`, with noughts for whatever isn't there.
+priv fn read_slice(fd: std.os.Fd, at: u64, want: u64, size: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    while into.len() < want {
+        let got = std.sys.Fs.read_at(fd, at + into.len(), want - into.len(), mut into)?
+        if got == 0 { break }
+    }
+    into.resize(size, 0)
+}
+
+/// Works out the checks and the spares for one hand.
+priv fn deal(path: str, s: Shape, hand: u64, words: [u64]) -> Hand needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let sums = Vec.filled<u64>(s.slice, 0)
+    let checks: Vec<u32> = []
+    let room = std.bytes.Bytes.with_capacity(s.slice)
+    let i = hand
+    while i < s.count() {
+        let (at, n) = s.spot(i)
+        read_slice(fd, at, n, s.slice, mut room)?
+        checks.push(std.hash.crc32(room.view_of()))
+        let k = i / s.hands() * 256
+        mix(mut sums, words[k..k + 256], room.view_of())
+        i += s.hands()
+    }
+    let spares = Vec.filled<u8>(s.spares * s.slice, 0)
+    for row in 0..s.spares {
+        let to = spares.slice_mut(row * s.slice, (row + 1) * s.slice)
+        for k in 0..s.slice { to[k] = ((sums[k] >> (row * 8)) & 255).to_u8() }
+    }
+    Hand { checks: checks, spares: spares }
+}
+
+/// Fills the gap of a file that's otherwise finished.
+pub fn fill_gap(path: str, s: Shape) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let words = Field.new().words()
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let checks = Vec.filled<u32>(s.count(), 0)
+    let step = HEAD + s.slice
+    let c = s.lists()
+    let half = s.hands() * ((s.spares + 1) / 2)
+    let all: Vec<u64> = [h for h in 0..s.hands()]
+    let at: u64 = 0
+    while at < all.len() {
+        let to = std.num.min(at + 64, all.len())
+        let done = std.tasks.par_map_dynamic(all[at..to], 1) { h => try { Option.Some(deal(path, s, h, words)?) } catch { _ => Option.None } }
+        for k in 0..done.len() {
+            let h = at + k
+            if done[k].is_none() { done[k] = .Some(deal(path, s, h, words)?) }
+            let .Some(hand) = done[k] else { continue }
+            for i in 0..hand.checks.len() { checks[h + i * s.hands()] = hand.checks[i] }
+            for row in 0..s.spares {
+                let n = row * s.hands() + h
+                let r = if n < half { c + n } else { c * 2 + n }
+                put_record(fd, s, r, hand.spares[row * s.slice..(row + 1) * s.slice], step)?
+            }
+        }
+        at = to
+    }
+    for l in 0..c {
+        let body = list_of(s, checks, l)
+        put_record(fd, s, l, body, step)?
+        put_record(fd, s, c + half + l, body, step)?
+        put_record(fd, s, c * 2 + s.hands() * s.spares + l, body, step)?
+    }
+    write_all_at(fd, s.front + s.gap() - HEAD, head_of(s, TAIL, 0, 0))?
+}
+
+priv fn list_of(s: Shape, checks: [u32], l: u64) -> Vec<u8> {
+    let body = Vec.with_capacity<u8>(s.slice)
+    let per = s.slice / 4
+    for i in l * per..std.num.min((l + 1) * per, checks.len()) { body.push_u32_le(checks[i]) }
+    while body.len() < s.slice { body.push(0) }
+    body
+}
+
+pub fn write_all_at(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    while n < bytes.len() { n += std.sys.Fs.write_at(fd, at + n, bytes[n..])? }
+}
+
+priv fn put_record(fd: std.os.Fd, s: Shape, r: u64, body: [u8], step: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = head_of(s, MARK, r, std.hash.crc32(body))
+    out.push_bytes(body)
+    write_all_at(fd, s.front + r * step, out)?
+}
+
+// ---------------------------------------------------------------- mending
+
+@derive(Copy, Eq, Show)
+pub enum Health {
+    Fine
+    /// It can be mended. With no slices lost, it's only the spares that are damaged.
+    Hurt { slices: u64 }
+    /// It can't.
+    Gone { slices: u64 }
+    /// It was never one of these, or nothing's left to say so.
+    Not
+}
+
+/// Whether a file of this size could be one laid out like that. There's no mending one with half of it gone.
+priv fn Shape.fits(s: Shape, size: u64) -> bool { s.front + s.gap() + s.back <= size * 2 }
+
+/// Whether anything between two places in the front of a file isn't what it was.
+pub fn hurt_between(path: str, from: u64, to: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(s) = find_shape(path)? else { return true }
+    if to > s.front || from >= to { return true }
+    let hurt = look_over(path, s, from / s.slice, up(to, s.slice))?
+    for b in hurt.bad { if b { return true } }
+    false
+}
+
+/// Finds how the file was laid out: from the tail of the gap when the front of the file still points there, or from any record at all.
+pub fn find_shape(path: str) -> Option<Shape> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let size = std.sys.Fs.size(fd)?
+    let room = std.bytes.Bytes.with_capacity(1 << 20)
+    read_slice(fd, 0, 32, 32, mut room)?
+    let next = std.bytes.load_u64_le(room.view_of(), 12)
+    if next < size && next >= 32 {
+        read_slice(fd, next + 32 - HEAD, HEAD, HEAD, mut room)?
+        if read_head(room.view_of(), TAIL) is .Some(h) && h.0.fits(size) { return .Some(h.0) }
+    }
+    let at: u64 = 0
+    while at < size {
+        let want = std.num.min(1u64 << 20, size - at)
+        read_slice(fd, at, want, want, mut room)?
+        let b = room.view_of()
+        let k: u64 = 0
+        while k + HEAD <= b.len() {
+            k = std.bytes.find_byte(b, k, b.len(), 'R')
+            if k + HEAD > b.len() { break }
+            if b[k + 4] == 'h' { if read_head(b[k..k + HEAD], MARK) is .Some(h) && h.0.fits(size) { return .Some(h.0) } }
+            else if b[k + 4] == 't' { if read_head(b[k..k + HEAD], TAIL) is .Some(h) && h.0.fits(size) { return .Some(h.0) } }
+            k += 1
+        }
+        if want < 1u64 << 20 { break }
+        at += want - HEAD
+    }
+    .None
+}
+
+/// What's wrong with a file, slice by slice.
+struct Hurt { bad: Vec<bool>, checks: Vec<u32>, rows: Vec<bool>, bad_records: u64 }
+
+/// Looks at slices `first` to `past`, and every record.
+priv fn look_over(path: str, s: Shape, first: u64, past: u64) -> Hurt needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let n = s.count()
+    let step = HEAD + s.slice
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let checks = Vec.filled<u32>(n, 0)
+    let known = Vec.filled<bool>(n, false)
+    let rows = Vec.filled<bool>(s.hands() * s.spares, false)
+    let room = std.bytes.Bytes.with_capacity(step)
+    let per = s.slice / 4
+    let bad_records: u64 = 0
+    for r in 0..s.records() {
+        read_slice(fd, s.front + r * step, step, step, mut room)?
+        let b = room.view_of()
+        let good = match read_head(b[0..HEAD], MARK) { .Some(h) => h.0 == s && h.1 == r && h.2 == std.hash.crc32(b[HEAD..]), .None => false }
+        if !good { bad_records += 1; continue }
+        let (kind, k) = s.record(r)
+        if kind == 1 { rows[k] = true } else {
+            for i in k * per..std.num.min((k + 1) * per, n) { checks[i] = std.bytes.load_u32_le(b, HEAD + (i - k * per) * 4); known[i] = true }
+        }
+    }
+    read_slice(fd, s.front + s.gap() - HEAD, HEAD, HEAD, mut room)?
+    if read_head(room.view_of(), TAIL).is_none() { bad_records += 1 }
+    let lots: Vec<u64> = [k for k in first / 256..up(past, 256)]
+    let found = std.tasks.par_map_dynamic(lots, 1) { lot => try { Option.Some(sums_of(path, s, lot * 256, std.num.min((lot + 1) * 256, n))?) } catch { _ => Option.None } }
+    let bad = Vec.filled<bool>(n, false)
+    for f in 0..found.len() {
+        let lot = lots[f]
+        if found[f].is_none() { found[f] = .Some(sums_of(path, s, lot * 256, std.num.min((lot + 1) * 256, n))?) }
+        let .Some(list) = found[f] else { continue }
+        for k in 0..list.len() { let i = lot * 256 + k; bad[i] = !known[i] || checks[i] != list[k] }
+    }
+    Hurt { bad: bad, checks: checks, rows: rows, bad_records: bad_records }
+}
+
+priv fn sums_of(path: str, s: Shape, from: u64, to: u64) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move fd) }
+    let room = std.bytes.Bytes.with_capacity(s.slice)
+    let out: Vec<u32> = []
+    for i in from..to {
+        let (at, n) = s.spot(i)
+        read_slice(fd, at, n, s.slice, mut room)?
+        out.push(std.hash.crc32(room.view_of()))
+    }
+    out
+}
+
+/// How a file is doing, without changing it.
+pub fn check_up(path: str) -> Health needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(s) = find_shape(path)? else { return .Not }
+    let hurt = look_over(path, s, 0, s.count())?
+    let size = std.sys.Fs.stat(path)?.len
+    hurt.verdict(s, size == s.front + s.gap() + s.back)
+}
+
+priv fn Hurt.verdict(h: Hurt, s: Shape, right_size: bool) -> Health {
+    let lost: u64 = 0
+    let beyond = false
+    for g in 0..s.hands() {
+        let (bad, have) = h.hand(s, g)
+        lost += bad.len()
+        if bad.len() > have.len() { beyond = true }
+    }
+    if beyond { .Gone { slices: lost } } else if lost > 0 || h.bad_records > 0 || !right_size { .Hurt { slices: lost } } else { .Fine }
+}
+
+/// Which slices a hand has lost, and which spares it still has.
+priv fn Hurt.hand(h: Hurt, s: Shape, g: u64) -> (Vec<u64>, Vec<u64>) {
+    let bad: Vec<u64> = []
+    let have: Vec<u64> = []
+    let i = g
+    while i < s.count() { if h.bad[i] { bad.push(i) }; i += s.hands() }
+    for row in 0..s.spares { if h.rows[row * s.hands() + g] { have.push(row) } }
+    (bad, have)
+}
+
+/// Mends `path` into a new file at `out`, which mustn't be there yet. Leaves the hurt one alone.
+pub fn mend(path: str, out: str) -> Health needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(s) = find_shape(path)? else { return .Not }
+    let hurt = look_over(path, s, 0, s.count())?
+    let verdict = hurt.verdict(s, false)
+    if verdict is .Gone { .. } { return verdict }
+    let src = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move src) }
+    let dst = std.sys.Fs.open(out, .ReadWriteCreateNew)?
+    defer { std.sys.Fs.close_quiet(move dst) }
+    let whole = s.front + s.gap() + s.back
+    let room = std.bytes.Bytes.with_capacity(1 << 20)
+    let at: u64 = 0
+    while at < whole {
+        let n = std.num.min(1u64 << 20, whole - at)
+        read_slice(src, at, n, n, mut room)?
+        write_all_at(dst, at, room.view_of())?
+        at += n
+    }
+    let f = Field.new()
+    for g in 0..s.hands() {
+        let (bad, have) = hurt.hand(s, g)
+        if bad.is_empty() { continue }
+        mend_hand(src, dst, s, g, bad, have[0..bad.len()], f)?
+    }
+    // The spares are worked out afresh, so the new one is as tough as it ever was.
+    fill_gap(out, s)?
+    for i in 0..s.count() {
+        if !hurt.bad[i] || hurt.checks[i] == 0 { continue }
+        let (spot, n) = s.spot(i)
+        read_slice(dst, spot, n, s.slice, mut room)?
+        if std.hash.crc32(room.view_of()) != hurt.checks[i] { return .Gone { slices: 1 } }
+    }
+    verdict
+}
+
+priv fn mend_hand(src: std.os.Fd, dst: std.os.Fd, s: Shape, g: u64, bad: [u64], rows: [u64], f: Field) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let e = bad.len()
+    let step = HEAD + s.slice
+    let c = s.lists()
+    let half = s.hands() * ((s.spares + 1) / 2)
+    // Take everything that's still here off the spares. What's left is only the lost ones.
+    let left: Vec<Vec<u8>> = []
+    let room = std.bytes.Bytes.with_capacity(step)
+    for row in rows {
+        let n = row * s.hands() + g
+        let r = if n < half { c + n } else { c * 2 + n }
+        read_slice(src, s.front + r * step + HEAD, s.slice, s.slice, mut room)?
+        left.push(room.view_of().to_vec())
+    }
+    let i = g
+    while i < s.count() {
+        if !has(bad, i) {
+            let (at, n) = s.spot(i)
+            read_slice(src, at, n, s.slice, mut room)?
+            for k in 0..e { f.add(mut left[k], room.view_of(), f.weight(rows[k], i / s.hands())) }
+        }
+        i += s.hands()
+    }
+    // Then it's simultaneous equations: one for each lost slice.
+    let m: Vec<Vec<u8>> = []
+    for row in rows { m.push([f.weight(row, b / s.hands()) for b in bad]) }
+    for k in 0..e {
+        let p = k
+        while m[p][k] == 0 { p += 1 }
+        if p != k { m.swap(p, k); left.swap(p, k) }
+        let by = f.inv(m[k][k])
+        for j in 0..e { m[k][j] = f.mul(m[k][j], by) }
+        for j in 0..s.slice { left[k][j] = f.mul(left[k][j], by) }
+        for o in 0..e {
+            let w = m[o][k]
+            if o == k || w == 0 { continue }
+            for j in 0..e { m[o][j] = m[o][j] ^ f.mul(m[k][j], w) }
+            let mine = left[k].clone()
+            f.add(mut left[o], mine, w)
+        }
+    }
+    for k in 0..e {
+        let (at, n) = s.spot(bad[k])
+        write_all_at(dst, at, left[k][0..n])?
+    }
+}
+
+priv fn has(list: [u64], x: u64) -> bool { for y in list { if y == x { return true } }; false }
+
+/// Adds `from` times `by` to `to`.
+priv fn Field.add(f: Field, mut to: [u8], from: [u8], by: u8) {
+    let t: Vec<u8> = [f.mul(b.to_u8(), by) for b in 0..256u64]
+    for k in 0..std.num.min(to.len(), from.len()) { to[k] = to[k] ^ t[from[k].to_u64()] }
+}
