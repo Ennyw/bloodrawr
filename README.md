@@ -39,9 +39,9 @@ graphics library. The Windows one used to fit on a floppy disk. Then people want
 | Extract files | Yes | No, it only reads |
 | Make ZIPs | Yes | No |
 
-| Dark | Light |
-| --- | --- |
-| ![Picking two photos out of a RAR](docs/dark.png) | ![Browsing a folder in light mode](docs/light.png) |
+| Dark | Light | Explorer context menu |
+| --- | --- | --- |
+| ![Picking two photos out of a RAR](docs/dark.png) | ![Browsing a folder in light mode](docs/light.png) | ![BloodRawr Windows Explorer right-click menu](docs/context-menu.png) |
 
 ## How it works
 
