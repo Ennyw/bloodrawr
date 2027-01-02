@@ -2,11 +2,11 @@
 // safe, folders made and files written by the same code for a `.rawr` as for everything else.
 #define _GNU_SOURCE
 #define __LIBARCHIVE_BUILD 1
+#include <archive_platform.h>
 #include "engine.h"
 #include <archive_entry.h>
 #include <archive_read_private.h>
 #include <archive_private.h>
-#include <archive_platform.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

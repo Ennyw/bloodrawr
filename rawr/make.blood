@@ -6,7 +6,7 @@ const BLOCK: u64 = 16777216
 /// Files share a stream up to this much. Lose one stream, and only the files in it are gone.
 const STREAM: u64 = 67108864
 
-pub struct Item { pub path: str, pub name: str, pub dir: bool, pub size: u64, pub when: i64, pub program: bool }
+pub struct Item { pub path: str, pub name: str, pub dir: bool, pub size: u64, pub when: i64, pub program: bool, pub code: bool = false }
 
 @derive(Show)
 pub enum Snag { Nothing, Full, Read { name: str }, Write, Random, Stopped }
@@ -27,7 +27,7 @@ pub fn gather(path: str, name: str, out: str, mut items: Vec<Item>, mut links: u
             list.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> std.Ordering => a.name.cmp(b.name) }
             for e in list { if e.name != "." && e.name != ".." { gather(std.path.join(path, e.name), "$name/${e.name}", out, mut items, mut links)? } }
         }
-        .File => if path != out { items.push(Item { path: path.clone(), name: name.clone(), dir: false, size: st.len, when: st.modified.ns, program: st.mode & 0x49 != 0 }) }
+        .File => if path != out { items.push(Item { path: path.clone(), name: name.clone(), dir: false, size: st.len, when: st.modified.ns, program: st.mode & 0x49 != 0, code: st.len >= 4096 && (is_code(name) || (is_plain(name) && looks_like_code(path))) }) }
         _ => links += 1
     }
 }
@@ -41,6 +41,20 @@ priv fn ending_of(name: str) -> str {
         if b[at] == '.' { let e = std.bytes.Bytes.new(); for c in b[at..] { e.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }; return e.to_str() ?? "" }
     }
     ""
+}
+/// Whether its name gives nothing away.
+priv fn is_plain(name: str) -> bool { let e = ending_of(name); e == "" || e == ".bin" || e == ".dat" || (e.len() > 1 && e.byte(1) >= '0' && e.byte(1) <= '9') }
+/// Whether it starts the way programs do, on Windows or Linux.
+priv fn looks_like_code(path: str) -> bool needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(64)
+    let n: Option<u64> = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        Option.Some(std.sys.Fs.read_at(fd, 0, 64, mut b)?)
+    } catch { _ => .None }
+    if n.is_none() || b.len() < 64 { return false }
+    let h = b.view_of()
+    (h[0] == 'M' && h[1] == 'Z') || (h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && (h[18] == 0x3e || h[18] == 3))
 }
 /// Whether it's likely to be machine code, which squeezes better with its jumps straightened out.
 priv fn is_code(name: str) -> bool {
@@ -234,7 +248,7 @@ priv fn plan_streams(order: Order, files: [u64]) -> Vec<Stream> {
     let out: Vec<Stream> = []
     for i in 0..files.len() {
         let it = order.items[files[i]]
-        let code = is_code(it.name)
+        let code = it.code
         let last = out.len()
         if last > 0 && out[last - 1].code == code && out[last - 1].whole + it.size <= STREAM { out[last - 1].count += 1; out[last - 1].whole += it.size }
         else { out.push(Stream { first: i, count: 1, whole: it.size, squeezed: 0, packed: 0, code: code, iv: [] }) }
