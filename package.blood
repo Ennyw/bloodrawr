@@ -9,7 +9,6 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
-        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
         Dep { name: "motion", source: .Blood },
     ]
     windows: Windows { icon: "icon.ico", product: "BloodRawr", description: "BloodRawr archive manager" }
@@ -146,7 +145,7 @@ Package {
         windows: Link {
             c_sources: ["native/win.c"]
             c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1"]
-            libs: ["shell32", "user32", "advapi32"]
+            libs: ["shell32", "user32", "advapi32", "comdlg32", "gdi32", "ole32", "dwmapi"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

@@ -1,4 +1,5 @@
-/// BloodRawr: browse folders and archives, unpack them, make them, test them. On a 40-day trial, forever.
+/// BloodRawr: lightweight archive inspector & background Windows context-menu archiver.
+/// On a 40-day free trial, forever.
 namespace bloodrawr
 
 @derive(Eq, Copy)
@@ -6,7 +7,8 @@ pub enum Column { Name, Size, Kind, When }
 
 @derive(Eq)
 pub enum Msg {
-    Add, Extract, Test, Info, Up, Refresh, Theme, Show
+    OpenArchive, Add, ExtractHere, ExtractFolder, Test, Info, Up, Theme, Show
+    ToggleMenu, ToggleStartup, OpenNag
     Pick { row: u64, ctrl: bool, shift: bool }
     OpenRow { row: u64 }
     OpenPicked
@@ -27,33 +29,28 @@ pub enum Job {
     Idle
     /// Reading what's in an archive, to show it, with the facts on top when `facts`.
     Peek { path: str, facts: bool }
-    Unpack { into: str }
+    Unpack { into: str, here: bool }
     Check
     Pack { out: str }
 }
 
-/// One line of the list: a folder or file on disk, or in the open archive.
+/// One line of the archive list.
 pub struct Row { pub name: str, pub path: str, pub size: u64, pub dir: bool, pub up: bool = false, pub when: i64 = 0, pub kind: str = "" }
 
 pub struct App {
     pub day: u64
     /// Now, in seconds on this PC's own clock.
     pub now: i64
-    pub sheet: Sheet = .Nag
+    pub sheet: Sheet = .None
     /// Which of the popup's jokes is showing.
     pub joke: u64 = 0
     pub refused: bool = false
-    /// The folder on disk being looked at. "" is the list of drives.
-    pub dir: str = ""
     pub open: Option<Opened> = .None
     /// The folder inside the archive, "" at its top, otherwise ending in `/`.
     pub inner: str = ""
     pub rows: Vec<Row> = []
-    /// Everything here, before searching and sorting.
+    /// Everything in the current archive folder, before searching and sorting.
     pub all: Vec<Row> = []
-    /// Free space and size of the drive being looked at. 0 when there isn't one.
-    pub room: u64 = 0
-    pub disk: u64 = 0
     pub picked: Vec<bool> = []
     pub cursor: u64 = 0
     pub top: u64 = 0
@@ -64,13 +61,12 @@ pub struct App {
     pub down: bool = false
     pub find: str = ""
     pub dark: bool = true
+    pub menu_on: bool = true
+    pub startup_on: bool = false
     pub job: Job = .Idle
     /// How far the engine has got with its job, 0 to 1.
     pub done: f32 = 0.0
     pub stopping: bool = false
-    /// Archives still to unpack after this one, and how many have been.
-    pub left: Vec<str> = []
-    pub through: u64 = 0
     pub status: str = ""
     pub trouble: bool = false
     /// The last thing made, for `Show me`.
@@ -113,30 +109,12 @@ pub fn kind_of(name: str, dir: bool) -> str {
     if ending(name) != "" { "$word archive" } else { "$word file" }
 }
 
-/// Fills the list from wherever the app is looking.
-pub fn refresh(mut s: App) needs { Native } {
-    let rows: Vec<Row> = []
-    let here = std.bytes.of_str(s.dir)
-    s.room = if s.dir == "" { 0 } else { Native.disk(here, size_of(s.dir), 0) }
-    s.disk = if s.dir == "" { 0 } else { Native.disk(here, size_of(s.dir), 1) }
+/// Rebuilds the visible rows from the currently open archive.
+pub fn refresh(mut s: App) {
     match s.open {
-        .Some(o) => rows = inside_rows(o, s.inner)
-        .None => if s.dir == "" {
-            let bits = Native.drives()
-            for i in 0..26u64 {
-                if (bits >> i.to_u32()) & 1 == 1 {
-                    let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i..i + 1]
-                    rows.push(Row { name: "$letter:", path: "$letter:\\", size: 0, dir: true, kind: "Drive" })
-                }
-            }
-        } else if look_in(s.dir) is .Some(found) {
-            for e in found {
-                if e.name.starts_with(".") { continue }
-                rows.push(Row { name: e.name.clone(), path: join(s.dir, e.name), size: if e.dir { 0 } else { e.size }, dir: e.dir, when: e.when, kind: kind_of(e.name, e.dir) })
-            }
-        } else { complain(mut s, "${boss()} won't let me look in there.") }
+        .Some(o) => s.all = inside_rows(o, s.inner)
+        .None => s.all = []
     }
-    s.all = rows
     arrange(mut s)
 }
 
@@ -144,7 +122,7 @@ pub fn refresh(mut s: App) needs { Native } {
 priv fn arrange(mut s: App) {
     let low = lower(s.find.trim())
     let rows: Vec<Row> = []
-    if s.open.is_some() || (s.dir != "" && s.dir != "/") { rows.push(Row { name: "..", path: "", size: 0, dir: true, up: true, kind: "" }) }
+    if s.open.is_some() { rows.push(Row { name: "..", path: "", size: 0, dir: true, up: true, kind: "" }) }
     let found = [r.clone() for r in s.all if low == "" || lower(r.name).contains(low)]
     sort_rows(mut found, s.by, s.down)
     for r in found { rows.push(r.clone()) }
@@ -194,15 +172,14 @@ priv fn sort_rows(mut rows: Vec<Row>, by: Column, down: bool) {
     }
 }
 
-/// Looks somewhere else on disk.
-pub fn go(mut s: App, dir: str) needs { Native } {
+/// Closes the current archive and returns to the drop-zone home screen.
+pub fn go_home(mut s: App) {
     s.open = .None
     s.inner = ""
-    s.dir = dir.clone()
     fresh(mut s)
 }
 
-priv fn fresh(mut s: App) needs { Native } {
+priv fn fresh(mut s: App) {
     s.find = ""
     s.cursor = 0
     s.top = 0
@@ -211,7 +188,7 @@ priv fn fresh(mut s: App) needs { Native } {
     refresh(mut s)
 }
 
-pub fn go_up(mut s: App) needs { Native } {
+pub fn go_up(mut s: App) {
     if busy(s) { return }
     if s.open.is_some() && s.inner != "" {
         let trimmed = s.inner[0..s.inner.len() - 1].clone()
@@ -219,11 +196,7 @@ pub fn go_up(mut s: App) needs { Native } {
         fresh(mut s)
         return
     }
-    if s.open.is_some() { go(mut s, s.dir.clone()); return }
-    if s.dir == "" || s.dir == "/" { return }
-    let n = s.dir.len()
-    if std.os.windows() && n <= 3 && s.dir.byte(1) == ':' { go(mut s, ""); return }
-    go(mut s, folder_of(s.dir))
+    if s.open.is_some() { go_home(mut s) }
 }
 
 /// Starts reading an archive, to show what's in it. True while there's waiting to do.
@@ -232,13 +205,11 @@ pub fn load(mut s: App, path: str, facts: bool) -> bool needs { Native } {
     begin(mut s, going, .Peek { path: path.clone(), facts: facts }, "Sniffing it...")
 }
 
-/// Files handed over by a drop or the command line: one archive opens, one folder is looked in,
-/// anything else is zipped up beside the first file. True while there's waiting to do.
+/// Files handed over by a drop or command line: one archive opens, anything else is zipped up beside it.
 pub fn receive(mut s: App, paths: Vec<str>) -> bool needs { Native } {
     if paths.is_empty() || busy(s) { return false }
-    if paths.len() == 1 {
-        if at_path(paths[0]) == 2 { go(mut s, paths[0]); return false }
-        if is_archive(paths[0]) { return load(mut s, paths[0], false) }
+    if paths.len() == 1 && is_archive(paths[0]) {
+        return load(mut s, paths[0], false)
     }
     pack(mut s, paths)
 }
@@ -256,70 +227,51 @@ priv fn begin(mut s: App, going: bool, move job: Job, text: str) -> bool needs {
     step(mut s)
 }
 
-/// Starts making a ZIP. True while there's waiting to do.
+/// Picks a clean ZIP base name: `notes.txt` -> `notes`, folder `Trip` -> `Trip`, multiple -> parent folder or `Archive`.
+pub fn pack_stem(paths: Vec<str>) -> str needs { Native } {
+    if paths.len() == 1 {
+        let name = leaf(paths[0])
+        if at_path(paths[0]) == 1 {
+            let dot = name.len()
+            while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+            if dot > 1 { return name[0..dot - 1].clone() }
+        }
+        return if name == "" { "Archive" } else { name }
+    }
+    let parent = leaf(folder_of(paths[0]))
+    if parent != "" && !parent.ends_with(":") { parent } else { "Archive" }
+}
+
+/// Starts making a ZIP beside the first file. True while there's waiting to do.
 pub fn pack(mut s: App, paths: Vec<str>) -> bool needs { Native } {
     for p in paths { if leaf(p) == "" { complain(mut s, "A whole drive? Get help."); return false } }
-    let stem = if paths.len() == 1 { leaf(paths[0]) } else { "Archive" }
+    let stem = pack_stem(paths)
     let out = free_path(folder_of(paths[0]), stem, ".zip")
     let going = start(.Pack, out, "", paths)
     begin(mut s, going, .Pack { out: out }, "Squashing it...")
 }
 
-/// The paths of the picked rows.
+/// The paths of the picked rows inside the open archive.
 pub fn chosen(s: App) -> Vec<str> { [s.rows[i].path.clone() for i in 0..s.rows.len() if s.picked[i] && !s.rows[i].up] }
 
-/// The archives picked on disk. A split one counts once. Empty when anything else is picked too.
-pub fn archives(s: App) -> Vec<str> {
-    if s.open.is_some() { return [] }
-    let out: Vec<str> = []
-    let seen = Map.new<str, bool>()
-    for i in 0..s.rows.len() {
-        if !s.picked[i] || s.rows[i].up { continue }
-        if s.rows[i].dir || !is_archive(s.rows[i].name) { return [] }
-        let stem = stem_of(s.rows[i].name)
-        let split = "$stem${ending(s.rows[i].name)}" != s.rows[i].name
-        if split && seen.lookup(stem).is_some() { continue }
-        if split { seen.insert(stem, true) }
-        out.push(s.rows[i].path.clone())
-    }
-    out
-}
+const NO_ARCHIVE: str = "Open an archive first. That's sort of the point."
 
-const WHICH: str = "Pick an archive first. That's sort of the point."
-
-/// Unpacks the picked rows of the open archive, or all of it, or the archives picked on disk, each into a
-/// new folder. True while there's waiting to do.
-pub fn unpack(mut s: App) -> bool needs { Native } {
+/// Unpacks the picked rows of the open archive (or all of it) into a new folder or right beside it.
+pub fn unpack(mut s: App, here: bool) -> bool needs { Native } {
     if busy(s) { return false }
-    s.through = 0
-    s.left = []
-    if s.open is .Some(o) {
-        let path = o.path.clone()
-        let wanted = chosen(s)
-        return unpack_one(mut s, path, wanted)
-    }
-    let all = archives(s)
-    if all.is_empty() { complain(mut s, WHICH); return false }
-    for i in 1..all.len() { s.left.push(all[all.len() - i].clone()) }
-    unpack_one(mut s, all[0], [])
-}
-
-priv fn unpack_one(mut s: App, path: str, wanted: Vec<str>) -> bool needs { Native } {
-    let into = free_path(folder_of(path), stem_of(leaf(path)), "")
+    let .Some(o) = s.open else { complain(mut s, NO_ARCHIVE); return false }
+    let path = o.path.clone()
+    let wanted = chosen(s)
+    let into = if here { folder_of(path) } else { free_path(folder_of(path), stem_of(leaf(path)), "") }
     let going = start(.Extract, path, into, wanted)
-    begin(mut s, going, .Unpack { into: into }, if s.left.is_empty() { "Draining it..." } else { "Draining it, ${s.left.len()} to go..." })
+    begin(mut s, going, .Unpack { into: into, here: here }, if here { "Unzipping here..." } else { "Draining it..." })
 }
 
-/// Starts checking the open archive, or the one picked on disk, for damage.
+/// Starts checking the open archive for damage.
 pub fn check(mut s: App) -> bool needs { Native } {
     if busy(s) { return false }
-    let path = match s.open { .Some(o) => o.path.clone(), .None => "" }
-    if path == "" {
-        let all = archives(s)
-        if all.len() != 1 { complain(mut s, WHICH); return false }
-        path = all[0].clone()
-    }
-    let going = start(.Test, path, "", [])
+    let .Some(o) = s.open else { complain(mut s, NO_ARCHIVE); return false }
+    let going = start(.Test, o.path.clone(), "", [])
     begin(mut s, going, .Check, "Poking it...")
 }
 
@@ -333,9 +285,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
     if now == 0 { return true }
     let job = std.mem.replace(mut s.job, .Idle)
     if now != 1 {
-        s.left = []
-        let made = if job is .Unpack { into } && at_path(into) == 2 { into.clone() } else { "" }
-        if job is .Peek { path, .. } && s.open.is_none() && s.dir != folder_of(path) { go(mut s, folder_of(path)) } else if s.open.is_none() { refresh(mut s) }
+        let made = if job is .Unpack { into, .. } && at_path(into) == 2 { into.clone() } else { "" }
         if now == 3 {
             say(mut s, if made != "" { "Stopped. Anything I'd finished is in there." } else { "Stopped. We'll never speak of it." })
             s.made = made
@@ -347,48 +297,33 @@ pub fn step(mut s: App) -> bool needs { Native } {
         .Peek { path, facts } => {
             s.open = .Some(contents(path))
             s.inner = ""
-            s.dir = folder_of(path)
             fresh(mut s)
             if facts { s.sheet = .Info }
         }
         .Check => say(mut s, FINE)
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
-        .Unpack { into } => {
-            s.through += 1
-            if !s.left.is_empty() {
-                let next = s.left.pop() ?? ""
-                return unpack_one(mut s, next, [])
-            }
-            finished(mut s, if s.through > 1 { "Extracted ${s.through} archives" } else { "Extracted to ${leaf(into)}" }, into)
+        .Unpack { into, here } => {
+            let note = if here { "Unzipped here" } else { "Unzipped to ${leaf(into)}" }
+            finished(mut s, note, into)
         }
     }
     false
 }
 
-/// Shows what was made, and picks it out in the list when it's there.
 priv fn finished(mut s: App, note: str, made: str) needs { Native } {
-    if s.open.is_none() {
-        refresh(mut s)
-        for i in 0..s.rows.len() { if s.rows[i].path == made { s.picked[i] = true; s.cursor = i } }
-        if s.cursor < s.top || s.cursor >= s.top + s.page { s.top = if s.cursor > s.page / 2 { s.cursor - s.page / 2 } else { 0 } }
-    }
     let odd = Native.skipped()
     say(mut s, if odd == 0 { note.clone() } else { "$note, without ${commas(odd.to_u64())} ${if odd == 1 { "link" } else { "links" }}" })
     s.made = made.clone()
 }
 
-/// Opens a row: up a level, into a folder, or an archive.
-pub fn open_row(mut s: App, at: u64) -> bool needs { Native } {
+/// Opens a row inside the open archive: up a level, or into an archive folder.
+pub fn open_row(mut s: App, at: u64) -> bool {
     if busy(s) || at >= s.rows.len() { return false }
     let r = s.rows[at].clone()
     if r.up { go_up(mut s); return false }
     if s.open.is_some() {
-        if r.dir { s.inner = "${r.path}/"; fresh(mut s) } else { complain(mut s, "Extract it first, then open it.") }
-        return false
+        if r.dir { s.inner = "${r.path}/"; fresh(mut s) } else { complain(mut s, "Unzip it first, then open it.") }
     }
-    if r.dir { go(mut s, r.path); return false }
-    if is_archive(r.path) { return load(mut s, r.path, false) }
-    complain(mut s, "That's not an archive. Press Add and it will be.")
     false
 }
 
@@ -411,37 +346,37 @@ priv fn pick(mut s: App, row: u64, ctrl: bool, shift: bool) {
 priv fn clear(mut s: App) { s.picked = Vec.filled<bool>(s.rows.len(), false) }
 
 /// Everything the window can ask for. True when there is a job with steps to run.
-pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
+pub fn act(mut s: App, move msg: Msg) -> bool needs { Native } {
     match move msg {
+        .OpenArchive => {
+            if busy(s) { return false }
+            Native.choose_archive()
+        }
         .Add => {
             if busy(s) { return false }
-            if s.open.is_some() { complain(mut s, "Go up out of this archive first, then add things."); return false }
-            let paths = chosen(s)
-            if paths.is_empty() && !std.os.windows() {
-                // The answer comes back as `.Dropped`.
-                Native.choose(std.bytes.of_str(s.dir), size_of(s.dir))
-                return false
-            }
-            if paths.is_empty() {
-                let got = ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose files to squash"), allows_multiple: true }) ?? .None
-                if got is .Some(g) { paths = g }
-            }
-            if paths.is_empty() { return false }
-            return pack(mut s, paths)
+            Native.choose(std.bytes.of_str(""), size_of(""))
         }
-        .Extract => return unpack(mut s)
+        .ExtractHere => return unpack(mut s, true)
+        .ExtractFolder => return unpack(mut s, false)
         .Test => return check(mut s)
         .Info => {
             if busy(s) { return false }
-            if s.open.is_some() { s.sheet = .Info; return false }
-            let all = archives(s)
-            if all.len() == 1 { return load(mut s, all[0], true) }
-            complain(mut s, WHICH)
+            if s.open.is_some() { s.sheet = .Info } else { complain(mut s, NO_ARCHIVE) }
         }
         .Up => go_up(mut s)
-        .Refresh => if !busy(s) { refresh(mut s) }
         .Theme => { s.dark = !s.dark; let _ = Native.light(if s.dark { 0 } else { 1 }) }
-        .Show => if s.made != "" && !std.os.windows() { Native.show(std.bytes.of_str(s.made), size_of(s.made)) } else if s.made != "" { let _ = try { ui.desktop.reveal_file(s.made)? } }
+        .Show => if s.made != "" { Native.show(std.bytes.of_str(s.made), size_of(s.made)) }
+        .ToggleMenu => {
+            let next: u32 = if s.menu_on { 0 } else { 1 }
+            s.menu_on = Native.menu_state(next) == 1
+            say(mut s, if s.menu_on { "Explorer right-click menu enabled." } else { "Explorer right-click menu removed." })
+        }
+        .ToggleStartup => {
+            let next: u32 = if s.startup_on { 0 } else { 1 }
+            s.startup_on = Native.startup_state(next) == 1
+            say(mut s, if s.startup_on { "BloodRawr will start quietly in the tray with Windows." } else { "Removed from Windows startup." })
+        }
+        .OpenNag => { s.refused = false; s.sheet = .Nag }
         .Pick { row, ctrl, shift } => { hush(mut s); pick(mut s, row, ctrl, shift) }
         .OpenRow { row } => return open_row(mut s, row)
         .OpenPicked => return open_row(mut s, s.cursor)
@@ -466,10 +401,11 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Slide { permille, page } => { s.sliding = true; s.top = std.num.min(lowest(s, page) * permille / 1000, lowest(s, page)) }
         .Sort { by } => { if s.by == by { s.down = !s.down } else { s.by = by; s.down = false }; arrange(mut s) }
         .Find { text } => { hush(mut s); s.find = text; s.top = 0; s.cursor = 0; arrange(mut s) }
-        .Dropped => { if s.sheet is .Info { s.sheet = .None }; 
+        .Dropped => {
+            if s.sheet is .Info { s.sheet = .None }
             let got = take_drop()
             if got.is_empty() { return false }
-            if got[0] == "!" { complain(mut s, "No file picker here. Pick something in the list, then Add."); return false }
+            if got[0] == "!" { complain(mut s, "No file picker available here. Drop files onto the window instead."); return false }
             if got[0] != "+" { return receive(mut s, got) }
             if busy(s) || got.len() < 2 { return false }
             return pack(mut s, [got[i].clone() for i in 1..got.len()])
@@ -484,9 +420,16 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
     false
 }
 
-/// The C side: the engine in `native/unpack.c`, and what Blood's window can't do yet in
+/// The C side: the libarchive engine in `native/unpack.c`, and OS tray/IPC/context-menu integration in
 /// `native/win.c` and `native/linux.c`.
 pub extern service Native {
+    fn boot() -> u32 = "blood_rawr_boot";
+    fn wait_ui() -> u32 = "blood_rawr_wait_ui";
+    fn should_quit() -> u32 = "blood_rawr_should_quit";
+    fn shutdown() = "blood_rawr_shutdown";
+    fn menu_state(want: u32) -> u32 = "blood_rawr_menu_state";
+    fn startup_state(want: u32) -> u32 = "blood_rawr_startup_state";
+    fn choose_archive() = "blood_rawr_choose_archive";
     fn start(@ptr text: [u8], len: std.ffi.CSize) = "blood_rawr_start";
     fn take(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_take_drop";
     fn alert(@ptr text: [u8], len: std.ffi.CSize) = "blood_rawr_alert";
@@ -516,31 +459,33 @@ priv fn take_drop() -> Vec<str> needs { Native } {
     [p.clone() for p in plain(room.view_of()[0..n]).lines() if p != ""]
 }
 
-/// The folder to start in: Downloads, where archives go to be forgotten.
-priv fn first_folder() -> str needs { Native } {
-    let room = Vec.filled<u8>(4096, 0)
-    let n = Native.downloads(mut room.items.slice_mut(0, 4096), std.ffi.CSize.from_u64(4096))
-    let d = plain(room.view_of()[0..n])
-    if at_path(d) == 2 { d } else { "" }
-}
-
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.Clock.Live, ui.WindowHost, ui.desktop.Host.Live, Native } {
+    provide { std.sys.SystemEnv, std.sys.Clock.Live, ui.WindowHost, Native } {
+        let mode = Native.boot()
+        if mode == 0 { return 0 }
+        if mode == 1 {
+            if Native.wait_ui() == 0 {
+                Native.shutdown()
+                return 0
+            }
+        }
         let utc = std.sys.Clock.wall().ns / 1000000000
         let now = utc + Native.zone(utc)
         let day = trial_day(now)
-        let s = App { day: day, now: now, joke: std.num.max(now, 0).to_u64() }
-        s.dark = Native.light(2) != 1
-        go(mut s, first_folder())
-        // Files dropped on the icon, or `Open with`, come back as `.Dropped` once there's a window.
-        let given = "${std.text.join(std.os.args(), "\n")}\n"
+        let s = App {
+            day: day, now: now, joke: std.num.max(now, 0).to_u64()
+            dark: Native.light(2) != 1
+            menu_on: Native.menu_state(2) == 1
+            startup_on: Native.startup_state(2) == 1
+        }
+        let given = if std.os.windows() { "" } else { "${std.text.join(std.os.args(), "\n")}\n" }
         Native.start(std.bytes.of_str(given), size_of(given))
-        let code = ui.app.run("BloodRawr", 1000.0, 700.0, move s, draw) { mut s, move msg, mut cmds =>
+        let code = ui.app.run("BloodRawr", 920.0, 620.0, move s, draw) { mut s, move msg, mut cmds =>
             if act(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
         }
-        // Closing the window stops a job, and gives it a moment to tidy up.
         Native.stop()
         let _ = Native.state(3000)
+        Native.shutdown()
         if code == 2 {
             let sorry = "BloodRawr couldn't open a window. Updating your graphics driver usually fixes this."
             Native.alert(std.bytes.of_str(sorry), std.ffi.CSize.from_u64(sorry.len()))

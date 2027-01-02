@@ -73,15 +73,15 @@ test "names inside archives can't escape the folder" {
         let more = receive(mut s, ["$home/evil.tar"])
         run(mut s, more)
         assert s.open.is_some()
-        more = unpack(mut s)
+        more = unpack(mut s, false)
         run(mut s, more)
-        assert s.status == "Extracted to evil" && !s.trouble
+        assert s.status == "Unzipped to evil" && !s.trouble
         for name in ["evil.exe", "worse.exe", "etc/passwd", "C_/Windows/x.dll", "notes.txt_hidden", "_con.txt"] { assert std.sys.Fs.read_text("$home/evil/$name")? == "hi" }
         assert std.sys.Fs.list(home)?.len() == 2 && std.sys.Fs.list(td.join(".")?)?.len() == 1
     }
 }
 
-test "browse, zip, look inside, pick, extract, test and find" {
+test "pack, open, unzip to folder, unzip here, test and find" {
     provide { std.sys.Host, Native } {
         let td = std.r#test.TempDir.with_prefix("rawr")?
         defer { td.close() catch { _ => {} } }
@@ -89,19 +89,20 @@ test "browse, zip, look inside, pick, extract, test and find" {
         std.sys.Fs.make_dir_all("$home/Trip/day one")?
         std.sys.Fs.make_dir_all("$home/Trip/nothing yet")?
         std.sys.write_text("$home/Trip/plan.txt", "leave at nine")?
-        std.sys.write_text("$home/Trip/day one/[odd] *n\u{e4}me.txt", "odd")?
+        let odd_name = if std.os.windows() { "[odd] n\u{e4}me.txt" } else { "[odd] *n\u{e4}me.txt" }
+        let odd_out = if std.os.windows() { "[odd] n\u{e4}me.txt" } else { "[odd] _n\u{e4}me.txt" }
+        std.sys.write_text("$home/Trip/day one/$odd_name", "odd")?
         let big: Vec<u8> = [(i % 251).to_u8() for i in 0..6000000u64]
         std.sys.Fs.write("$home/Trip/day one/big.bin", big.clone())?
         let s = new_app()
-        go(mut s, home)
-        assert s.rows.len() == 2 && s.rows[0].up && s.rows[1].name == "Trip"
 
-        let more = pack(mut s, ["$home/Trip"])
+        // Dropping a folder zips it rather than browsing it.
+        let more = receive(mut s, ["$home/Trip"])
         run(mut s, more)
         assert s.status == "Made Trip.zip" && !s.trouble
-        // The new ZIP is in the list, already picked, so one more press unpacks it.
-        assert s.picked[row_of(s, "Trip.zip")] && archives(s) == ["$home/Trip.zip"]
-        more = open_row(mut s, row_of(s, "Trip.zip"))
+
+        // Opening the ZIP inspects its contents.
+        more = receive(mut s, ["$home/Trip.zip"])
         run(mut s, more)
         assert place(s) == "$home/Trip.zip"
         let _ = open_row(mut s, row_of(s, "Trip"))
@@ -109,33 +110,39 @@ test "browse, zip, look inside, pick, extract, test and find" {
         more = check(mut s)
         run(mut s, more)
         assert s.status == FINE
-        // Dates survive the trip.
         assert s.rows[3].when > 1700000000
 
-        // One picked folder comes out without its neighbours.
+        // Unzip picked folder to a new folder.
         s.picked[1] = true
-        more = unpack(mut s)
+        more = unpack(mut s, false)
         run(mut s, more)
-        assert s.status == "Extracted to Trip (2)"
+        assert s.status == "Unzipped to Trip (2)"
         assert std.sys.Fs.read("$home/Trip (2)/Trip/day one/big.bin")? == big
-        assert std.sys.Fs.read_text("$home/Trip (2)/Trip/day one/[odd] _n\u{e4}me.txt")? == "odd"
+        assert std.sys.Fs.read_text("$home/Trip (2)/Trip/day one/$odd_out")? == "odd"
         assert !std.sys.Fs.exists("$home/Trip (2)/Trip/plan.txt")?
 
-        // Two archives picked on disk come out one after the other, empty folders and all.
-        go(mut s, home)
-        more = pack(mut s, ["$home/Trip/plan.txt", "$home/Trip/nothing yet"])
+        // Unzip here extracts beside the archive without clobbering existing files.
+        let here_dir = td.join("here")?
+        std.sys.Fs.make_dir_all(here_dir)?
+        std.sys.write_text("$here_dir/notes.txt", "keep me")?
+        std.sys.Fs.write("$here_dir/bundle.tar", tar_of(["notes.txt", "fresh.txt"]))?
+        more = receive(mut s, ["$here_dir/bundle.tar"])
         run(mut s, more)
-        assert s.status == "Made Archive.zip"
-        std.sys.Fs.rename("$home/Trip/Archive.zip", "$home/Archive.zip")?
-        go(mut s, home)
-        for name in ["Archive.zip", "Trip.zip"] { let at = row_of(s, name); pick(mut s, at, true, false) }
-        more = unpack(mut s)
+        more = unpack(mut s, true)
         run(mut s, more)
-        assert s.status == "Extracted 2 archives" && std.sys.Fs.exists("$home/Trip (3)/Trip/nothing yet")? && std.sys.Fs.exists("$home/Archive/nothing yet")?
+        assert s.status == "Unzipped here" && !s.trouble
+        assert std.sys.Fs.read_text("$here_dir/notes.txt")? == "keep me"
+        assert std.sys.Fs.read_text("$here_dir/notes (2).txt")? == "hi"
+        assert std.sys.Fs.read_text("$here_dir/fresh.txt")? == "hi"
 
-        s.find = "TRIP"
+        // Filtering inside an open archive works.
+        s.find = "FRESH"
         refresh(mut s)
-        assert s.rows.len() == 5
+        assert s.rows.len() == 2 && s.rows[1].name == "fresh.txt"
+
+        // Going up from archive root closes back to Home.
+        go_up(mut s)
+        assert s.open is .None && s.rows.is_empty()
     }
 }
 
@@ -168,9 +175,9 @@ test "opens the other kinds, and says when it can't" {
         let more = receive(mut s, ["$home/box.cpio"])
         run(mut s, more)
         assert s.open.is_some() && row_of(s, "in") == 1 && row_of(s, "a.txt") == 2
-        more = unpack(mut s)
+        more = unpack(mut s, false)
         run(mut s, more)
-        assert s.status == "Extracted to box" && std.sys.Fs.read_text("$home/box/in/b.txt")? == "hi"
+        assert s.status == "Unzipped to box" && std.sys.Fs.read_text("$home/box/in/b.txt")? == "hi"
         // A disc that is only UDF, as Windows' own are.
         let disc = Vec.filled<u8>(65536, 0)
         let mark = "NSR02"
@@ -196,7 +203,7 @@ test "damage and rubbish are caught, and leave nothing behind" {
         std.sys.write_text("$home/a.txt", "hello there, hello there, hello there, hello there")?
         more = pack(mut s, ["$home/a.txt"])
         run(mut s, more)
-        let raw = std.sys.Fs.read("$home/a.txt.zip")?
+        let raw = std.sys.Fs.read("$home/a.zip")?
         // Somewhere in the middle of the squashed text.
         let at = 30 + 5 + raw[28].to_u64() + 6
         raw[at] = raw[at] ^ 255u8
@@ -206,7 +213,7 @@ test "damage and rubbish are caught, and leave nothing behind" {
         more = check(mut s)
         run(mut s, more)
         assert s.trouble && s.status == "a.txt is damaged. Blame whoever sent it."
-        more = unpack(mut s)
+        more = unpack(mut s, false)
         run(mut s, more)
         assert s.trouble && !std.sys.Fs.exists("$home/bad")?
         more = pack(mut s, ["$home/gone.txt"])

@@ -1,4 +1,5 @@
 /// What the window looks like: floating glass islands with blood running through them.
+/// Archive-only view (drop-zone home when idle, archive inspector when an archive is open).
 namespace bloodrawr
 
 priv fn tint(hex: u32, a: f32) -> ui.Color {
@@ -84,31 +85,38 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     let c = look(s.dark)
     let high = v.height()
     let wide = v.width()
-    let room = std.num.max(high - EDGE * 2.0 - TOOLS - DRIPS - PATHS - GAP * 2.0 - HEADS - 10.0 - FOOT, ROW)
+    let has_open = s.open.is_some()
+    let room = std.num.max(high - EDGE * 2.0 - TOOLS - DRIPS - (if has_open { PATHS + GAP } else { 0.0 }) - GAP - (if has_open { HEADS + 10.0 } else { 0.0 }) - FOOT, ROW)
     let page = std.num.max((room / ROW).to_u64(), 1)
     let root = v.style(ui.Style { gradient: .Some(fade(ink(c.glow), ink(c.back))), color: .Some(ink(c.text)) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
         v.key(.Escape, ui.Mods {}, .Escape)
         if s.sheet is .None {
-            v.key(.Enter, ui.Mods {}, .OpenPicked)
-            v.key(.Backspace, ui.Mods {}, .Up)
-            v.key(.F { n: 5u8 }, ui.Mods {}, .Refresh)
-            v.key(.Up, ui.Mods {}, .Move { by: -1, page: page })
-            v.key(.Down, ui.Mods {}, .Move { by: 1, page: page })
-            v.key(.PageUp, ui.Mods {}, .Move { by: -page.to_i64(), page: page })
-            v.key(.PageDown, ui.Mods {}, .Move { by: page.to_i64(), page: page })
-            v.key(.Home, ui.Mods {}, .Move { by: -1000000, page: page })
-            v.key(.End, ui.Mods {}, .Move { by: 1000000, page: page })
-            v.key(.Char { ch: 97u32 }, ui.Mods { cmd: true }, .Everything)
-            v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Extract)
+            v.key(.Char { ch: 111u32 }, ui.Mods { cmd: true }, .OpenArchive)
             v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true }, .Add)
+            if has_open {
+                v.key(.Enter, ui.Mods {}, .OpenPicked)
+                v.key(.Backspace, ui.Mods {}, .Up)
+                v.key(.Up, ui.Mods {}, .Move { by: -1, page: page })
+                v.key(.Down, ui.Mods {}, .Move { by: 1, page: page })
+                v.key(.PageUp, ui.Mods {}, .Move { by: -page.to_i64(), page: page })
+                v.key(.PageDown, ui.Mods {}, .Move { by: page.to_i64(), page: page })
+                v.key(.Home, ui.Mods {}, .Move { by: -1000000, page: page })
+                v.key(.End, ui.Mods {}, .Move { by: 1000000, page: page })
+                v.key(.Char { ch: 97u32 }, ui.Mods { cmd: true }, .Everything)
+                v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .ExtractFolder)
+            }
         }
         v.col("page", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(EDGE) }) }) { mut v =>
             top(s, c, mut v, wide)
-            paths(s, c, mut v, wide)
-            v.spacer("g1", .Fixed(1.0), .Fixed(GAP))
-            card(s, c, mut v, page, room, wide)
+            if has_open {
+                paths(s, c, mut v, wide)
+                v.spacer("g1", .Fixed(1.0), .Fixed(GAP))
+                card(s, c, mut v, page, room, wide)
+            } else {
+                drop_home(s, c, mut v, room)
+            }
             v.spacer("g2", .Fixed(1.0), .Fixed(GAP))
             foot(s, c, mut v)
         }
@@ -122,8 +130,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
 
 // ------------------------------------------------------------------ the top: blood, and gauges
 
-priv enum Badge { Plus, Out, Tick, Eye }
-const BAR_W: f32 = 432.0
+priv enum Badge { Open, OutHere, OutFolder, Plus }
+const BAR_W: f32 = 448.0
 
 priv fn top(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
     v.row("top", ui.Box { h: .Fixed(TOOLS + DRIPS), align: .Start, gap: 8.0 }) { mut v =>
@@ -133,23 +141,31 @@ priv fn top(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
             })
             v.row("tools", ui.Box { h: .Fixed(TOOLS), align: .Center, gap: 2.0, style: bar }) { mut v =>
                 v.canvas_static("logo", ui.Size { w: 62.0, h: 62.0 }) { mut g => monster(mut g, 0.6) }
-                v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
+                v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
                 let still = busy(s)
-                tool(mut v, "Add", .Plus, still || s.open.is_some(), .Add)
-                tool(mut v, "Extract", .Out, still, .Extract)
-                tool(mut v, "Test", .Tick, still, .Test)
-                tool(mut v, "Info", .Eye, still, .Info)
+                let no_arch = still || s.open.is_none()
+                tool(mut v, "Open", .Open, still, .OpenArchive)
+                tool(mut v, "Unzip here", .OutHere, no_arch, .ExtractHere)
+                tool(mut v, "To folder", .OutFolder, no_arch, .ExtractFolder)
+                tool(mut v, "Add", .Plus, still, .Add)
             }
             v.canvas_static("drips", ui.Size { w: BAR_W, h: DRIPS }) { mut g => drips(mut g, 28.0, BAR_W - 28.0) }
         }
         v.space()
         v.row("gauges", ui.Box { w: .Hug, h: .Fixed(TOOLS), align: .Center, gap: 8.0 }) { mut v =>
-            // Only what there is room for.
-            if s.disk > 0 && wide > 850.0 {
-                let used = 1.0 - s.room.to_f32() / s.disk.to_f32()
-                gauge(mut v, c, "disk", used, if used > 0.9 { RED } else { 0x8FA8E8 }, size_text(s.room), "free")
+            if wide > 680.0 {
+                let pill = v.style(ui.Style { hover_bg: .Some(c.hover), pad: ui.Insets { left: 9.0, top: 0.0, right: 16.0, bottom: 0.0, specified: true }, ..glass(c, 21.0) })
+                v.row("trial", ui.Box { w: .Hug, h: .Fixed(42.0), align: .Center, gap: 7.0, style: pill }) { mut v =>
+                    v.on_click(.OpenNag)
+                    v.canvas_static("ring", ui.Size { w: 26.0, h: 26.0 }) { mut g =>
+                        g.arc(p(13.0, 13.0), 10.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.0, ink: ink(c.track) })
+                        g.arc(p(13.0, 13.0), 10.0, -1.5708, -1.5708 + 6.2830, pen(3.0, RED))
+                        drop(mut g, 13.0, 14.0, 3.0, RED)
+                    }
+                    v.text("n", "Day ${commas(s.day)}", v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }, color: .Some(ink(c.text)) }))
+                    v.text("l", "of 40", v.style(words(13.0, c.soft)))
+                }
             }
-            if wide > 700.0 { gauge(mut v, c, "trial", 1.0, RED, "Day ${commas(s.day)}", "of 40") }
             let round = v.style(ui.Style { hover_bg: .Some(c.hover), ..glass(c, 21.0) })
             v.col("theme", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center, style: round }) { mut v =>
                 v.on_click(.Theme)
@@ -160,32 +176,17 @@ priv fn top(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
     }
 }
 
-/// A capsule with a ring, a number and what it's a number of.
-priv fn gauge(mut v: ui.View<Msg>, c: Look, key: str, part: f32, color: u32, number: str, label: str) {
-    let pill = v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 0.0, right: 16.0, bottom: 0.0, specified: true }, ..glass(c, 21.0) })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(42.0), align: .Center, gap: 7.0, style: pill }) { mut v =>
-        let now = v.spring("part", part, motion.DRIFT)
-        v.canvas_static("ring", ui.Size { w: 26.0, h: 26.0 }) { mut g =>
-            g.arc(p(13.0, 13.0), 10.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.0, ink: ink(c.track) })
-            if now > 0.01 { g.arc(p(13.0, 13.0), 10.0, -1.5708, -1.5708 + 6.2832 * std.num.min(now, 0.9999), pen(3.0, color)) }
-            drop(mut g, 13.0, 14.0, 3.0, color)
-        }
-        v.text("n", number, v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }, color: .Some(ink(c.text)) }))
-        v.text("l", label, v.style(words(13.0, c.soft)))
-    }
-}
-
 priv fn tool(mut v: ui.View<Msg>, label: str, badge: Badge, off: bool, move msg: Msg) {
     let over = !off && v.is_hovered(v.scope_id().child(label))
     let st = v.style(ui.Style { radius: 18.0, hover_bg: if off { .None } else { .Some(tint(0xFFFFFF, 0.15)) }, pressed_bg: if off { .None } else { .Some(tint(0x000000, 0.24)) } })
-    v.col(label, ui.Box { w: .Fixed(80.0), h: .Fixed(76.0), align: .Center, justify: .Center, gap: 4.0, style: st }) { mut v =>
+    v.col(label, ui.Box { w: .Fixed(84.0), h: .Fixed(76.0), align: .Center, justify: .Center, gap: 4.0, style: st }) { mut v =>
         if !off { v.on_click(msg) }
         // The parcel jumps when you reach for it.
         let lift = v.spring("lift", if over { 1.12 } else { 1.0 }, motion.POP)
         v.col("jump", ui.Box { w: .Fixed(48.0), h: .Fixed(44.0), style: v.style(ui.Style { scale: lift, anchor_y: 1.0 }) }) { mut v =>
             v.canvas_static("icon", ui.Size { w: 48.0, h: 44.0 }) { mut g => parcel(mut g, badge, off) }
         }
-        v.text("label", label, v.style(strong(12.5, if off { 0xE08A97 } else { 0xFFFFFF })))
+        v.text("label", label, v.style(strong(12.0, if off { 0xE08A97 } else { 0xFFFFFF })))
     }
 }
 
@@ -198,7 +199,6 @@ priv fn drips(mut g: ui.canvas.Ctx, from: f32, to: f32) {
     let n = ((to - from) / gap).to_u64()
     for i in 0..n + 1 {
         let x = from + i.to_f32() * gap
-        // Shorter towards the ends, where the bar curves away.
         let near = std.num.min(std.num.min(i, n - std.num.min(i, n)), 3).to_f32() / 3.0
         let long = FALLS[i % 13] * near
         let w: f32 = if long > 7.0 { 8.6 } else { 13.2 }
@@ -228,7 +228,6 @@ priv fn dot(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) { g.line(p(x
 /// A drop of blood with its middle at `x`, `y`.
 priv fn drop(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) {
     dot(mut g, x, y, r, hex)
-    // The point: slices between the two lines that just touch the circle and meet above it.
     for k in 0..16u64 {
         let up = (k.to_f32() + 0.5) / 16.0
         let half = r * 0.8315 * (1.0 - up)
@@ -247,12 +246,22 @@ priv fn parcel(mut g: ui.canvas.Ctx, badge: Badge, off: bool) {
     g.quad_bezier(p(18.0, 10.0), p(28.0, 0.0), p(26.0, 8.5), pen(2.4, string))
     drop(mut g, 34.0, 32.0, 11.6, if off { 0x9F1127 } else { 0xA80F25 })
     drop(mut g, 34.0, 32.0, 10.0, if off { 0xC4606F } else { 0xFFFFFF })
-    let mark = pen(2.6, if off { 0x8A1023 } else { FRESH })
+    let mark = pen(2.5, if off { 0x8A1023 } else { FRESH })
     match badge {
         .Plus => { g.line(p(34.0, 27.0), p(34.0, 37.0), mark); g.line(p(29.0, 32.0), p(39.0, 32.0), mark) }
-        .Out => { g.line(p(34.0, 37.0), p(34.0, 27.5), mark); g.line(p(30.0, 31.3), p(34.0, 27.3), mark); g.line(p(38.0, 31.3), p(34.0, 27.3), mark) }
-        .Tick => { g.line(p(29.5, 32.5), p(32.6, 35.6), mark); g.line(p(32.6, 35.6), p(38.5, 28.8), mark) }
-        .Eye => { g.line(p(34.0, 26.6), p(34.01, 26.6), pen(3.2, if off { 0x8A1023 } else { FRESH })); g.line(p(34.0, 31.8), p(34.0, 37.4), mark) }
+        .OutHere => { g.line(p(34.0, 37.0), p(34.0, 27.5), mark); g.line(p(30.0, 31.3), p(34.0, 27.3), mark); g.line(p(38.0, 31.3), p(34.0, 27.3), mark) }
+        .OutFolder => {
+            g.line(p(29.5, 36.2), p(38.5, 36.2), mark)
+            g.line(p(34.0, 33.4), p(34.0, 26.8), mark)
+            g.line(p(30.6, 30.2), p(34.0, 26.8), mark)
+            g.line(p(37.4, 30.2), p(34.0, 26.8), mark)
+        }
+        .Open => {
+            g.line(p(29.5, 29.0), p(38.5, 29.0), mark)
+            g.line(p(29.5, 29.0), p(29.5, 36.0), mark)
+            g.line(p(38.5, 29.0), p(38.5, 36.0), mark)
+            g.line(p(29.5, 36.0), p(38.5, 36.0), mark)
+        }
     }
 }
 
@@ -267,7 +276,47 @@ priv fn sun(mut g: ui.canvas.Ctx, hex: u32) {
     }
 }
 
-// ------------------------------------------------------------------ where you are
+// ------------------------------------------------------------------ drop-zone home (no file browser!)
+
+priv fn drop_home(s: App, c: Look, mut v: ui.View<Msg>, room: f32) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(28.0), ..glass(c, 24.0) })
+    v.col("home", ui.Box { h: .Fixed(room), align: .Center, justify: .Center, gap: 14.0, style: st }) { mut v =>
+        v.canvas_static("mascot", ui.Size { w: 92.0, h: 92.0 }) { mut g => monster(mut g, 0.88) }
+        v.text("title", "Drop an archive to inspect, or files to zip", v.style(strong(21.0, c.text)))
+        v.text("sub", "Right-click files in Explorer for instant Unzip here, Unzip to folder, and Add to archive.", v.style(words(13.5, c.soft)))
+        v.spacer("sp1", .Fixed(1.0), .Fixed(6.0))
+        v.row("actions", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            press(mut v, c, "open_btn", "Open archive", true, .OpenArchive)
+            press(mut v, c, "add_btn", "Add to archive", false, .Add)
+        }
+        if std.os.windows() {
+            v.spacer("sp2", .Fixed(1.0), .Fixed(12.0))
+            v.row("toggles", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                toggle_pill(mut v, c, "menu_tog", "Explorer right-click menu", s.menu_on, .ToggleMenu)
+                toggle_pill(mut v, c, "start_tog", "Start with Windows", s.startup_on, .ToggleStartup)
+            }
+            v.text("tray_hint", "Closing this window keeps BloodRawr running quietly in the system tray.", v.style(words(12.5, c.soft)))
+        }
+    }
+}
+
+priv fn toggle_pill(mut v: ui.View<Msg>, c: Look, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 18.0, pad: ui.Insets.xy(14.0, 9.0), hover_bg: .Some(c.hover), pressed_bg: .Some(c.press)
+        bg: .Some(if on { tint(RED, 0.16) } else { c.hover })
+        border_w: 1.0, border: .Some(if on { tint(RED, 0.55) } else { c.edge })
+    })
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 8.0, style: st }) { mut v =>
+        v.on_click(msg)
+        v.canvas_static("dot", ui.Size { w: 10.0, h: 10.0 }) { mut g =>
+            dot(mut g, 5.0, 5.0, 4.2, if on { RED } else { c.track })
+        }
+        v.text("l", label, v.style(strong(12.5, c.text)))
+        v.text("v", if on { "On" } else { "Off" }, v.style(words(12.0, if on { c.red } else { c.soft })))
+    }
+}
+
+// ------------------------------------------------------------------ archive path bar
 
 priv fn paths(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
     v.row("paths", ui.Box { h: .Fixed(PATHS), align: .Center, gap: 8.0 }) { mut v =>
@@ -280,13 +329,12 @@ priv fn paths(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
                 g.line(p(4.0, 8.0), p(9.0, 3.2), line)
                 g.line(p(14.0, 8.0), p(9.0, 3.2), line)
             }
-            v.describe_image("Up a folder")
+            v.describe_image("Up")
         }
         let well = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0), clip_children: true, ..glass(c, 21.0) })
         v.row("where", ui.Box { h: .Fixed(42.0), align: .Center, gap: 9.0, style: well }) { mut v =>
-            v.canvas_static("what", ui.Size { w: 18.0, h: 18.0 }) { mut g => if s.open.is_some() { small_drop(mut g) } else { folder(mut g) } }
-            // The last part is what you care about; the way there is quieter.
-            let full = fit(place(s), std.num.max((wide - 360.0) / 7.6, 20.0).to_u64())
+            v.canvas_static("what", ui.Size { w: 18.0, h: 18.0 }) { mut g => small_drop(mut g) }
+            let full = fit(place(s), std.num.max((wide - 480.0) / 7.6, 16.0).to_u64())
             let name = leaf(full)
             let way = full[0..full.len() - name.len()].clone()
             v.row("text", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
@@ -294,20 +342,29 @@ priv fn paths(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
                 v.text("name", if name == "" { full.clone() } else { name }, v.style(strong(13.5, c.text)))
             }
         }
+        let pill_btn = v.style(ui.Style { hover_bg: .Some(c.hover), pressed_bg: .Some(c.press), pad: ui.Insets.xy(14.0, 0.0), ..glass(c, 21.0) })
+        v.row("test_btn", ui.Box { w: .Hug, h: .Fixed(42.0), align: .Center, style: pill_btn }) { mut v =>
+            if !busy(s) { v.on_click(.Test) }
+            v.text("t", "Test", v.style(strong(13.0, c.text)))
+        }
+        v.row("info_btn", ui.Box { w: .Hug, h: .Fixed(42.0), align: .Center, style: pill_btn }) { mut v =>
+            if !busy(s) { v.on_click(.Info) }
+            v.text("t", "Info", v.style(strong(13.0, c.text)))
+        }
         let box = v.style(ui.Style { color: .Some(ink(c.text)), pad: ui.Insets.xy(18.0, 0.0), font: ui.Font.sized(13.5, ui.FACE_REGULAR), ..glass(c, 21.0) })
-        v.field("find", "Sniff out a file", s.find, ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(42.0), style: box }) { move t => .Find { text: t } }
+        v.field("find", "Sniff out a file", s.find, ui.FieldSpec { w: .Fixed(200.0), h: .Fixed(42.0), style: box }) { move t => .Find { text: t } }
     }
 }
 
-/// The address: a folder, or an archive and the folder inside it.
+/// The open archive and the folder inside it.
 pub fn place(s: App) -> str {
     match s.open {
         .Some(o) => if s.inner == "" { o.path.clone() } else { join(o.path, s.inner[0..s.inner.len() - 1].clone()) }
-        .None => if s.dir == "" { "This PC" } else { s.dir.clone() }
+        .None => ""
     }
 }
 
-// ------------------------------------------------------------------ the list
+// ------------------------------------------------------------------ the archive table
 
 priv fn card(s: App, c: Look, mut v: ui.View<Msg>, page: u64, room: f32, wide: f32) {
     let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true }, clip_children: true, ..glass(c, 22.0) })
@@ -362,9 +419,10 @@ priv fn table(s: App, c: Look, mut v: ui.View<Msg>, page: u64, room: f32, wide: 
                         v.canvas_static("i", ui.Size { w: 18.0, h: 18.0 }) { mut g =>
                             if r.up { up_mark(mut g, c.soft) } else if r.dir { folder(mut g) } else if ending(r.name) != "" { small_drop(mut g) } else { sheet_of_paper(mut g, s.dark) }
                         }
-                        v.text("t", if r.up { "Back up" } else { fit(r.name, most) }, if r.up { soft } else if ending(r.name) != "" && !r.dir { bold } else { name })
+                        let label = if r.up { if s.inner == "" { "Close archive" } else { "Back up" } } else { fit(r.name, most) }
+                        v.text("t", label, if r.up { soft } else if ending(r.name) != "" && !r.dir { bold } else { name })
                     }
-                    let size = if r.up || (r.dir && s.open.is_none()) { "" } else { size_text(r.size) }
+                    let size = if r.up { "" } else { size_text(r.size) }
                     v.row("s", ui.Box { w: .Fixed(SIZE_W), justify: .End, style: cell }) { mut v => v.text("t", size, if s.picked[i] { near_digits } else { digits }) }
                     v.row("k", ui.Box { w: .Fixed(KIND_W), style: cell }) { mut v => v.text("t", r.kind, quiet) }
                     v.row("w", ui.Box { w: .Fixed(WHEN_W - 12.0), style: cell }) { mut v => v.text("t", when_text(r.when), quiet) }
@@ -473,11 +531,11 @@ priv fn foot(s: App, c: Look, mut v: ui.View<Msg>) {
             }
         }
         v.space()
-        // What you'd most likely want next with what you've picked.
-        let n = chosen(s).len()
-        if n > 0 && !busy(s) {
-            let count = if n == 1 { "this" } else { "these ${commas(n)}" }
-            if s.open.is_some() || !archives(s).is_empty() { press(mut v, c, "next", "Extract $count", true, .Extract) } else { press(mut v, c, "next", "Zip $count", true, .Add) }
+        if s.open.is_some() && !busy(s) {
+            let n = chosen(s).len()
+            let what = if n == 0 { "all" } else if n == 1 { "this" } else { "these ${commas(n)}" }
+            press(mut v, c, "here_next", "Unzip $what here", false, .ExtractHere)
+            press(mut v, c, "folder_next", "Unzip $what to folder", true, .ExtractFolder)
         }
     }
 }
@@ -565,11 +623,11 @@ pub fn refusal(n: u64) -> str { REFUSALS[n % 6].clone() }
 
 priv fn nag(s: App, c: Look, mut v: ui.View<Msg>) {
     sheet(s, c, mut v, 540.0, .Later) { mut v =>
-        v.row("top", ui.Box { gap: 24.0, align: .Center }) { mut v =>
-            v.canvas("rawr", ui.Size { w: 112.0, h: 138.0 }) { mut g, _ =>
-                // Drops fall from its chin.
-                for d in [(26.0f32, 2300000000u64), (71.0f32, 1700000000u64)] {
-                    g.line(p(d.0, 104.0), p(d.0, 138.0), ui.canvas.StrokeStyle { width: 5.0, ink: ink(RED_DEEP), caps: ui.CAP_ROUND, s1: 0.12, drift: .Slide { period_ns: d.1 } })
+        v.row("head", ui.Box { gap: 22.0, align: .Center }) { mut v =>
+            v.canvas_static("logo", ui.Size { w: 112.0, h: 112.0 }) { mut g =>
+                for i in 0..8u64 {
+                    let a = i.to_f32() * 0.7854
+                    g.line(p(56.0 + std.f32.cos(a) * 32.0, 56.0 + std.f32.sin(a) * 32.0), p(56.0 + std.f32.cos(a) * 52.0, 56.0 + std.f32.sin(a) * 52.0), ui.canvas.StrokeStyle { width: 1.5, ink: tint(RED, 0.22), caps: ui.CAP_ROUND })
                 }
                 monster(mut g, 1.077)
             }
@@ -591,20 +649,17 @@ priv fn nag(s: App, c: Look, mut v: ui.View<Msg>) {
 /// A point on the mascot, drawn at `k` times its natural size.
 priv fn at(k: f32, x: f32, y: f32) -> ui.canvas.Pt { p(x * k, y * k) }
 
-/// The mascot: a red monster with an archive in its teeth, `k` times 104 points wide. The icon is drawn
-/// from the same shapes.
+/// The mascot: a red monster with an archive in its teeth, `k` times 104 points wide.
 priv fn monster(mut g: ui.canvas.Ctx, k: f32) {
     g.quad_bezier(at(k, 24.0, 22.0), at(k, 12.0, 14.0), at(k, 16.0, 5.0), pen(9.0 * k, 0xF6E3C4))
     g.quad_bezier(at(k, 80.0, 22.0), at(k, 92.0, 14.0), at(k, 88.0, 5.0), pen(9.0 * k, 0xF6E3C4))
     block(mut g, 8.0 * k, 14.0 * k, 88.0 * k, 86.0 * k, 22.0 * k, RED)
-    // Eyes, half shut: it has seen your payment history.
     for x in [34.0f32, 70.0f32] {
         dot(mut g, x * k, 36.0 * k, 10.0 * k, 0xFFFFFF)
         dot(mut g, (x + 1.0) * k, 39.0 * k, 4.6 * k, 0x1F1014)
         g.line(at(k, x - 11.0, 29.0), at(k, x + 11.0, 29.0), flat(10.0 * k, RED))
         g.line(at(k, x - 9.5, 34.0), at(k, x + 9.5, 34.0), pen(2.4 * k, RED_DEEP))
     }
-    // The mouth, a parcel in it, and teeth over the parcel.
     block(mut g, 18.0 * k, 54.0 * k, 68.0 * k, 36.0 * k, 10.0 * k, 0x4A0A14)
     block(mut g, 33.0 * k, 57.0 * k, 38.0 * k, 30.0 * k, 3.0 * k, 0xD9A566)
     g.line(at(k, 52.0, 57.0), at(k, 52.0, 87.0), flat(5.0 * k, 0xA9743A))
@@ -614,7 +669,6 @@ priv fn monster(mut g: ui.canvas.Ctx, k: f32) {
         g.line(at(k, x, 55.0), at(k, x, 60.5), pen(8.5 * k, 0xFFF8EE))
         if i < 4 { g.line(at(k, x + 6.0, 89.0), at(k, x + 6.0, 84.5), pen(8.5 * k, 0xFFF8EE)) }
     }
-    // It's a messy eater.
     for d in [(24.0f32, 7.0f32), (37.0f32, 4.0f32), (66.0f32, 6.0f32), (80.0f32, 3.0f32)] { g.line(at(k, d.0, 91.0), at(k, d.0, 92.0 + d.1), pen(5.0 * k, DRIED)) }
     g.line(at(k, 20.0, 52.0), at(k, 84.0, 52.0), pen(5.0 * k, RED))
     g.line(at(k, 20.0, 91.5), at(k, 84.0, 91.5), pen(4.0 * k, DRIED))

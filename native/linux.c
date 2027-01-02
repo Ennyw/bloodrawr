@@ -410,3 +410,12 @@ uint32_t blood_rawr_light(uint32_t want) {
     if (f) fclose(f);
     return c == 'l';
 }
+
+// Desktop shell / background daemon hooks (Windows-only tray & Explorer integration; Linux runs foreground UI).
+uint32_t blood_rawr_boot(void) { return 2; }
+uint32_t blood_rawr_wait_ui(void) { return 1; }
+uint32_t blood_rawr_should_quit(void) { return 1; }
+void blood_rawr_shutdown(void) {}
+uint32_t blood_rawr_menu_state(uint32_t want) { (void)want; return 0; }
+uint32_t blood_rawr_startup_state(uint32_t want) { (void)want; return 0; }
+void blood_rawr_choose_archive(void) { blood_rawr_choose((const uint8_t *)"", 0); }

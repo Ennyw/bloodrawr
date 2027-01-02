@@ -32,11 +32,12 @@ enum { BUSY = 0, DONE = 1, FAILED = 2, STOPPED = 3 };
 static struct {
     int kind;
     char *path, *into, *names;
-    atomic_int state, stop, permille;
+    atomic_int state, stop, permille, lock;
     // Links and other odd things that were left out.
     uint32_t skipped;
     // The size of the archive, every volume of it.
     int64_t packed;
+    int created_into;
     char why[512];
 #ifdef _WIN32
     HANDLE thread;
@@ -485,11 +486,14 @@ static FILE *fresh_file(const char *full, pc **out) {
 // `into` and a safe version of `name`, with room to spare. NULL when there's no safe version.
 static char *place_for(const char *name) {
     size_t base = strlen(job.into);
+    while (base > 1 && job.into[base - 1] == '/' && !(base == 3 && job.into[1] == ':')) base--;
+    int has_slash = base > 0 && job.into[base - 1] == '/';
     char *full = malloc(base + strlen(name) * 2 + 3);
     if (!full) return NULL;
     memcpy(full, job.into, base);
-    full[base] = '/';
-    if (safe(name, full + base + 1)) return full;
+    size_t pos = base;
+    if (!has_slash) full[pos++] = '/';
+    if (safe(name, full + pos)) return full;
     free(full);
     return NULL;
 }
@@ -508,7 +512,10 @@ static int unpack(struct archive *a, struct archive_entry *e, const char *name, 
     // The file it copies may not have been asked for.
     if (twin && !source) job.skipped++;
     else if (full) {
-        if (!make_dirs(full, strlen(job.into), dir)) { blame("mkdir", NULL); ok = 0; }
+        size_t base = strlen(job.into);
+        while (base > 1 && job.into[base - 1] == '/' && !(base == 3 && job.into[1] == ':')) base--;
+        if (base > 0 && job.into[base - 1] == '/') base--;
+        if (!make_dirs(full, base, dir)) { blame("mkdir", NULL); ok = 0; }
         else if (!dir && !(f = fresh_file(full, &out))) { blame("write", name); ok = 0; }
     }
     if (f) {
@@ -536,11 +543,16 @@ static int read_job(void) {
     struct archive *a = open_archive(&all);
     if (!a) return 0;
     job.packed = all;
+    job.created_into = 0;
     if (job.kind == EXTRACT) {
         pc *p = native(job.into);
-        int made = p && make_dir(p);
+        int64_t sz = 0, wh = 0;
+        int dr = 0;
+        int existed = p && look(p, &sz, &wh, &dr) && dr;
+        int made = existed || (p && make_dir(p));
         free(p);
         if (!made) { blame("mkdir", NULL); archive_read_free(a); return 0; }
+        job.created_into = !existed;
     }
     struct archive_entry *e;
     int r = 0, ok = 1;
@@ -715,8 +727,8 @@ static void *work(void *unused)
 {
     (void)unused;
     int ok = job.kind == PACK ? pack_job() : read_job();
-    if (!ok && job.kind == EXTRACT) {
-        // Goes only when nothing was put in it.
+    if (!ok && job.kind == EXTRACT && job.created_into) {
+        // Goes only when we created the folder and nothing was put in it.
         pc *p = native(job.into);
         if (p) drop_empty_dir(p);
         free(p);
@@ -742,8 +754,10 @@ uint32_t blood_rawr_state(uint32_t wait_ms) {
 
 // Starts a job. The one before must have finished.
 uint32_t blood_rawr_work(uint32_t kind, const uint8_t *path, size_t path_n, const uint8_t *into, size_t into_n, const uint8_t *names, size_t names_n) {
+    int expected = 0;
+    while (!atomic_compare_exchange_weak(&job.lock, &expected, 1)) expected = 0;
     if (job.running) {
-        if (job.state == BUSY) return 0;
+        if (job.state == BUSY) { job.lock = 0; return 0; }
 #ifdef _WIN32
         WaitForSingleObject(job.thread, INFINITE);
         CloseHandle(job.thread);
@@ -757,10 +771,10 @@ uint32_t blood_rawr_work(uint32_t kind, const uint8_t *path, size_t path_n, cons
     job.path = copy(path, path_n);
     job.into = copy(into, into_n);
     job.names = copy(names, names_n);
-    if (!job.path || !job.into || !job.names) return 0;
+    if (!job.path || !job.into || !job.names) { job.lock = 0; return 0; }
     for (char *p = job.path; *p; p++) if (*p == '\\') *p = '/';
     for (char *p = job.into; *p; p++) if (*p == '\\') *p = '/';
-    job.state = BUSY; job.stop = 0; job.permille = 0; job.skipped = 0; job.why[0] = 0;
+    job.state = BUSY; job.stop = 0; job.permille = 0; job.skipped = 0; job.created_into = 0; job.why[0] = 0;
 #ifdef _WIN32
     job.thread = CreateThread(NULL, 4 << 20, work, NULL, 0, NULL);
     job.running = job.thread != NULL;
@@ -768,7 +782,9 @@ uint32_t blood_rawr_work(uint32_t kind, const uint8_t *path, size_t path_n, cons
     setlocale(LC_CTYPE, "C.UTF-8");
     job.running = pthread_create(&job.thread, NULL, work, NULL) == 0;
 #endif
-    return (uint32_t)job.running;
+    uint32_t started = (uint32_t)job.running;
+    job.lock = 0;
+    return started;
 }
 
 uint32_t blood_rawr_permille(void) { int p = job.permille; return p < 0 ? 0 : p > 1000 ? 1000 : (uint32_t)p; }

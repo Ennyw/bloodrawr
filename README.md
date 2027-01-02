@@ -20,12 +20,11 @@ drawn on your graphics card. No installer, no account, no Electron. The Linux on
 graphics library. The Windows one used to fit on a floppy disk. Then people wanted ISOs.
 
 - **Opens** RAR, 7z, ZIP, TAR, ISO, CAB, DEB, LHA and CPIO, TARs squeezed with gz, xz, bz2 or Zstandard, and split archives.
-- **Browse** folders and archives in one window. Double-click to go in, Backspace to go up.
-- **Extract** everything, just what you've picked, or several archives at once. Each goes in a new folder, so it
-  never overwrites anything.
-- **Add** files and folders to a new ZIP, or drag them in.
-- **Test** an archive for damage before you blame it.
-- **Buy a licence.** Go on. See what happens.
+- **Explorer right-click menu** on Windows: adds a clean **BloodRawr** submenu with just the essentials — **Unzip here**, **Unzip to folder**, and **Add to archive** (no admin required; multi-select files pack into one ZIP).
+- **Runs quietly in the background**: closing the window hides BloodRawr to the Windows system tray. Right-click actions run in the background with a compact dark progress popup only for longer jobs.
+- **Archive-focused window**: no file browser clutter — drop an archive to inspect/test/extract it, or drop files and folders to zip them.
+- **Safe extraction**: files never overwrite existing files on "Unzip here", archive paths can't climb out of the destination folder, and downloaded archives keep Windows' Mark of the Web.
+- **Buy a licence.** Click the trial day pill. Go on. See what happens.
 
 ## What opens what
 
@@ -56,14 +55,28 @@ does that. Files from a downloaded archive keep Windows' "this came from the int
 ## What the app doesn't do
 
 - Open archives with passwords, make RAR files, or repair broken ones.
-- Add itself to the right-click menu in Explorer.
 - Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.
 - On Linux, open old LHA files with Japanese names.
 
+## CLI & Windows Integration
+
+- `BloodRawr.exe --background` — start hidden in the system tray (registers the Explorer right-click menu automatically unless disabled).
+- `BloodRawr.exe --install-menu` / `--uninstall-menu` — register or remove the HKCU Explorer context menu manually.
+- `BloodRawr.exe --extract-here <archive>` — unzip directly beside the archive in the background.
+- `BloodRawr.exe --extract-folder <archive>` — unzip into `<archive-name>\` in the background.
+- `BloodRawr.exe --pack <path>` — zip file(s)/folder(s) in the background (rapid Explorer multi-select calls coalesce into one ZIP).
+- `BloodRawr.exe --quit` — cleanly stop the background tray instance.
+
 ## Build it
 
-You need Blood 0.0.28 and its [Windows tools](https://github.com/anomalyco/blood/blob/dev/docs/windows-bootstrap.md).
+On Windows (with Blood and Visual Studio 2022 Build Tools):
+
+```powershell
+.\build.ps1 -RunTests -LaunchBackground
+```
+
+Or manually from a VS x64 Developer Command Prompt:
 
 ```powershell
 blood test
