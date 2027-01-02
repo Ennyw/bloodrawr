@@ -489,6 +489,8 @@ pub fn refusal(n: u64) -> str { REFUSALS[n % 6].clone() }
 priv fn nag(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
         v.describe_dialog()
+        // Files can turn up while this is in the way.
+        v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
         v.key(.Enter, ui.Mods {}, .Later)
         v.key(.Escape, ui.Mods {}, .Escape)
         let r = std.num.clamp(std.num.min(wide * 0.17, high * 0.21), 70.0, 210.0)
@@ -524,6 +526,8 @@ priv fn ask(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     let .Some(k) = s.lock else { return }
     v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
         v.describe_dialog()
+        // Files can turn up while this is in the way.
+        v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
         v.key(.Enter, ui.Mods {}, .Unlock)
         v.key(.Escape, ui.Mods {}, .Escape)
         let w = std.num.min(wide - EDGE * 2.0, 460.0)
@@ -602,6 +606,8 @@ priv fn info(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     let (files, total, saved) = squash(o)
     v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
         v.describe_dialog()
+        // Files can turn up while this is in the way.
+        v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
         v.key(.Enter, ui.Mods {}, .Close)
         v.key(.Escape, ui.Mods {}, .Escape)
         v.col("big", spot(EDGE - 2.0, 24.0, wide - 260.0, 62.0)) { mut v => v.text("t", "${(saved * 100.0).to_u64()}% squashed.", v.style(firm(0xFFFFFF, 50.0))) }

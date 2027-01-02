@@ -16,7 +16,9 @@ static HHOOK hook;
 static char *paths;
 static size_t used;
 
+static ULONGLONG woke;
 static void wake(HWND top) {
+    woke = GetTickCount64();
     PostMessageW(top, WM_KEYDOWN, VK_F12, 1);
     PostMessageW(top, WM_KEYUP, VK_F12, (LPARAM)0xC0000001);
 }
@@ -68,12 +70,19 @@ static LRESULT CALLBACK on_message(int code, WPARAM removed, LPARAM data) {
             SetPropW(top, L"rawr.drop", (HANDLE)1);
             DragAcceptFiles(top, TRUE);
             if (!before) before = (WNDPROC)SetWindowLongPtrW(top, GWLP_WNDPROC, (LONG_PTR)keep_size);
-            // Files the app was started with have been waiting for a window.
-            if (used) wake(top);
+            // Files the app was started with have been waiting for a window. The timer keeps this coming round.
+            if (used) SetTimer(top, 0xB100D, 150, NULL);
+        }
+        // One key press can go missing, as the window may not be ready for it. So it's pressed again until somebody comes.
+        if (removed == PM_REMOVE && used && GetTickCount64() - woke > 200) wake(top);
+        if (removed == PM_REMOVE && m->message == WM_TIMER && m->wParam == 0xB100D) {
+            if (!used) KillTimer(top, 0xB100D);
+            m->message = WM_NULL;
         }
         if (removed == PM_REMOVE && m->message == WM_DROPFILES) {
             keep((HDROP)m->wParam);
             SetForegroundWindow(top);
+            SetTimer(top, 0xB100D, 150, NULL);
             wake(top);
             m->message = WM_NULL;
         }
