@@ -52,7 +52,14 @@ RAR files belong to WinRAR, and nobody else is allowed to make them. So here's a
 | 7z, fast setting, which can't be repaired | 31 s | 140 MB |
 | 7z, normal setting, which can't be repaired | 90 s | 127 MB |
 
-That's programs, documents, code and some photos, on 2 cores. If size is all you care about, 7-Zip on its normal setting still wins. Yours will differ:
+| Git for Windows, 459 MB, 9,547 files, on Windows | Time | Size |
+| --- | --- | --- |
+| **`.rawr`, with 5% for repairs** | **18 s** | **122 MB** |
+| RAR, with 5% for repairs | 19 s | 160 MB |
+| 7z, fast setting, which can't be repaired | 16 s | 119 MB |
+| 7z, normal setting, which can't be repaired | 68 s | 96 MB |
+
+The first is programs, documents, code and some photos, on 2 cores. The second is on 4, and it's close on time. If size is all you care about, 7-Zip on its normal setting still wins. Yours will differ:
 things that are squeezed already, such as films, don't get smaller in any of them. [Race them on your own files](bench).
 
 **What it's for:** a big download where one bad chunk would mean starting again. Photos on a USB stick you won't look at for ten years. A folder
