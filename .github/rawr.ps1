@@ -24,7 +24,7 @@ Copy-Item "$dir\Trip.rawr" "$dir\Trip.7z"
 & "C:\Program Files\7-Zip\7z.exe" x "$dir\Trip.7z" "-o$dir\seven" | Out-Null; Same "$dir\seven"; "7-Zip opens it"
 # The part of Windows 11 that opens 7z files in Explorer is the same one behind tar.
 New-Item -ItemType Directory "$dir\win" | Out-Null
-& "$env:WINDIR\System32\tar.exe" --version; & "$env:WINDIR\System32\tar.exe" -xf "$dir\Trip.7z" -C "$dir\win"; "Windows' own: exit $LASTEXITCODE, $(@(Get-ChildItem "$dir\win" -Recurse -File).Count) files"
+& "$env:WINDIR\System32\tar.exe" --version; & "$env:WINDIR\System32\tar.exe" -xf "$dir\Trip.7z" -C "$dir\win" 2>&1 | ForEach-Object { "$_".Substring([Math]::Max(0, "$_".Length - 150)) }; "Windows' own: exit $LASTEXITCODE, $(@(Get-ChildItem "$dir\win" -Recurse -File).Count) files"
 # WinRAR too, when it can be had. It's only to look, so nothing depends on it.
 try {
   curl.exe -fsSL -o "$dir\winrar.exe" https://www.rarlab.com/rar/winrar-x64-713.exe; if ($LASTEXITCODE) { throw "can't fetch it" }

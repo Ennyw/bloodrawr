@@ -139,8 +139,8 @@ pub fn leaf(path: str) -> str {
     path[at..path.len()].clone()
 }
 
-const ENDINGS: [str; 26] = [
-    ".zip", ".rar", ".7z", ".tar", ".tgz", ".txz", ".tbz2", ".tzst", ".gz", ".xz", ".bz2", ".zst", ".jar", ".war", ".apk", ".ipa",
+const ENDINGS: [str; 27] = [
+    ".zip", ".rar", ".7z", ".rawr", ".tar", ".tgz", ".txz", ".tbz2", ".tzst", ".gz", ".xz", ".bz2", ".zst", ".jar", ".war", ".apk", ".ipa",
     ".cab", ".iso", ".lha", ".lzh", ".deb", ".cpio", ".whl", ".cbz", ".cbr", ".001",
 ]
 /// ZIPs by another name. Worth searching, but nobody calls them archives.

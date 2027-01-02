@@ -1,16 +1,18 @@
-Mostly speed.
+**Meet `.rawr`: an archive that heals itself.**
 
-- **RARs full of small files open up to 14 times faster.** 2.0 was slow at those. It now keeps up with unrar.
-- **ZIPs are made on every core**, so at least twice as fast, and about three times with a password.
-- **Very big RARs open.** The ones made with a dictionary over 64 MB, as games often are.
-- **Single squeezed files open:** `.gz`, `.bz2`, `.xz` and `.zst`.
-- **A new icon.** It has teeth too.
+Pick some files and press **Rawr this**, or right-click them in Windows.
 
-New here? It opens RAR, 7z, ZIP and the rest, passwords and all. [Here's everything it does](https://github.com/Ennyw/bloodrawr#readme).
+- **It heals.** Every one carries 5% extra. If part of it gets damaged, BloodRawr rebuilds what's missing when you open it. The damaged one is left alone.
+- **Quicker to make than a RAR, and smaller.** The same 400 MB folder took 23 seconds and came to 143 MB. RAR took 41 seconds and came to 161 MB. Both had 5% for repairs.
+- **With a password, even the file names are hidden.**
+- **Nobody's locked in.** It's a 7z underneath, so rename it to `.7z` and 7-Zip opens it.
+- **All of it is written in Blood.** [Have a look](https://github.com/Ennyw/bloodrawr/tree/main/rawr).
+
+It still opens RAR, 7z, ZIP and the rest, and makes ZIPs. [Here's everything it does](https://github.com/Ennyw/bloodrawr#readme).
 
 | | |
 | --- | --- |
-| **Windows 10 and 11** | `BloodRawr.exe`. Nothing to install, just run it. If you have 2.0, press the arrow in it instead. |
+| **Windows 10 and 11** | `BloodRawr.exe`. Nothing to install, just run it. If you have 2.0 or later, press the arrow in it instead. |
 | **Linux**, 64-bit, from 2022 or later | `BloodRawr-linux.tar.xz` |
 | **Claude and other AI apps** | `BloodRawr-MCP.mcpb` |
 

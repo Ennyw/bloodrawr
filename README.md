@@ -3,7 +3,7 @@
 <h1 align="center">BloodRawr</h1>
 
 <p align="center"><b>You can delete WinRAR now.</b><br>
-Opens RAR, 7z, ZIP and the rest, passwords and all. Half the size, free, and it has teeth.</p>
+Opens RAR, 7z, ZIP and the rest, and makes archives that heal themselves. Free, and it has teeth.</p>
 
 <p align="center">
 <a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/Download-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Windows"></a>
@@ -25,6 +25,31 @@ Opens RAR, 7z, ZIP and the rest, passwords and all. Half the size, free, and it 
 > It's the archive manager you'll never pay for. You get a 40-day free trial, and you're on day eleven thousand and something.
 > There's a button to buy a licence. Go on. See what happens.
 
+## Meet .rawr
+
+RAR files belong to WinRAR, and nobody else is allowed to make them. So here's another one.
+
+- **It heals.** Every `.rawr` carries 5% extra. If part of it gets damaged, BloodRawr spots it, rebuilds what's missing and carries on.
+  The damaged one is left alone.
+- **It's quicker to make than a RAR, and smaller.** See below.
+- **Passwords hide everything,** names included.
+- **Nobody's locked in.** It's a 7z underneath. Rename it to `.7z` and 7-Zip opens it.
+- **It's all written in Blood:** the squeezing, the locking, the healing and the opening. [Have a look](rawr).
+
+| The same 400 MB folder, 5,600 files | Time | Size |
+| --- | --- | --- |
+| **`.rawr`, with 5% for repairs** | **23 s** | **143 MB** |
+| RAR, with 5% for repairs | 41 s | 161 MB |
+| RAR, without | 37 s | 153 MB |
+| 7z, fast setting, which can't be repaired | 31 s | 140 MB |
+| 7z, normal setting, which can't be repaired | 90 s | 127 MB |
+
+That's programs, documents, code and some photos, on 2 cores. If size is all you care about, 7-Zip on its normal setting still wins. Yours will differ:
+things that are squeezed already, such as films, don't get smaller in any of them.
+
+**What it's for:** a big download where one bad chunk would mean starting again. Photos on a USB stick you won't look at for ten years. A folder
+whose file names say too much.
+
 ## What it does
 
 - **Opens** RAR, 7z, ZIP, TAR, ISO, CAB, DEB, LHA and CPIO, split archives, and anything squeezed with
@@ -32,9 +57,9 @@ Opens RAR, 7z, ZIP and the rest, passwords and all. Half the size, free, and it 
 - **Passwords** work on RAR, 7z and ZIP, old and new, even when the file names are hidden too. It asks once, and forgets it
   when you close the archive.
 - **Opens a file without extracting.** Double-click it. That works on an archive inside an archive too.
-- **Right-click** in Windows to open, extract here, extract to a folder, zip, or zip with a password. Press **Add to Windows** in the app
+- **Right-click** in Windows to open, extract here, extract to a folder, make a ZIP or a `.rawr`, or add a password. Press **Add to Windows** in the app
   to switch that on, or off again.
-- **Makes ZIPs** on every core you have, locked with AES-256 if you like.
+- **Makes `.rawr` files and ZIPs** on every core you have, locked with AES-256 if you like.
 - **Extracts** several archives at once. Each goes in a new folder, so it never overwrites anything.
 - **Tests** an archive for damage before you blame it, and **updates itself** when you press the arrow.
 
@@ -72,8 +97,10 @@ It searches inside archives, and archives inside those, without extracting any o
 | Lets an AI search your archives | Yes | No |
 | Opens locked RAR, 7z and ZIP | Yes | Yes |
 | Makes ZIPs, with or without a password | Yes | Yes |
+| Hides file names behind the password | Yes, in a `.rawr` | Yes, in a RAR |
 | Makes RAR files | No. Only they're allowed to | Yes |
-| Repairs broken archives | No | Yes |
+| Makes archives that can be repaired | Yes, always | If you tick the box |
+| Repairs broken RAR and ZIP files | No | Yes, if it can |
 | Opens ARJ and UUE | No | Yes |
 | Teeth | 38 | 0 |
 
@@ -86,14 +113,15 @@ It searches inside archives, and archives inside those, without extracting any o
 - **It's offline until you press the update arrow.** After that it asks GitHub once a day whether there's a newer version. Nothing about you
   or your files is sent.
 
-Before 2.0 came out it was fed about 590,000 deliberately broken archives, without a crash.
+Before 2.0 came out it was fed about 590,000 deliberately broken archives, and the part that reads `.rawr` files has had another 195,000 of its own. No crashes.
 
 <details>
 <summary><b>How it works</b></summary>
 
 The window and everything in it is [Blood](https://github.com/anomalyco/blood), drawn on your graphics card. There's no Electron. Reading and
 making archives is done by [libarchive](https://libarchive.org), a C library, on its own thread, so the window never freezes and Escape stops
-any job. A little C connects them, takes the locks off RAR and 7z files, and adds what Blood doesn't have yet, such as drag and drop.
+any job. `.rawr` files are the exception: [that part](rawr) is Blood from end to end, and runs as a second BloodRawr with no window, so an
+archive that's broken in some clever way can't take the window down with it. A little C connects them, takes the locks off RAR and 7z files, and adds what Blood doesn't have yet, such as drag and drop.
 
 </details>
 
@@ -101,7 +129,8 @@ any job. A little C connects them, takes the locks off RAR and 7z files, and add
 <summary><b>What it doesn't do</b></summary>
 
 - Make RAR files, which only WinRAR is allowed to, or repair broken ones.
-- Hide the names in a ZIP. The password locks what's in the files, but anyone can see what they're called.
+- Heal a `.rawr` that has lost more than about 5%. It gets out whatever files are still good, and tells you.
+- Hide the names in a ZIP. Use a `.rawr` for that. The ZIP's password locks what's in the files, but anyone can see what they're called.
 - Open RARs from the 90s that have a password.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.
 - Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
@@ -120,7 +149,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.30. On Windows, get its
 
 ```sh
 blood test
-blood build bloodrawr.main --release --opt z -o BloodRawr
+blood build bloodrawr.main --release --opt s -o BloodRawr
 ```
 
 On Linux you need Clang 19, [wgpu-native](https://github.com/gfx-rs/wgpu-native) 29 and the packages listed in

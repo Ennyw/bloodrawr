@@ -11,7 +11,7 @@ them, and save nothing to disk.
 - **`read`** gets one file out: text a page at a time, pictures as pictures.
 - **`find`** searches an archive, or every archive in a folder, and the archives inside those.
 
-It opens RAR, 7z, ZIP, TAR, CAB, ISO, DEB, LHA and CPIO, files squeezed with gz, xz, bz2 or zst, split archives,
+It opens RAR, 7z, ZIP, `.rawr`, TAR, CAB, ISO, DEB, LHA and CPIO, files squeezed with gz, xz, bz2 or zst, split archives,
 self-extracting ones, and RAR, 7z and ZIP files with a password you give it.
 
 ## Does an AI need it?
