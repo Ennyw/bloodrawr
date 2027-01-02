@@ -48,6 +48,8 @@ no Electron.
 | --- | --- |
 | ![Picking two photos out of a ZIP](docs/dark.png) | ![Browsing a folder with the lights on](docs/light.png) |
 
+![It asks for the password, in the middle of a big red window with two bored eyes](docs/lock.png)
+
 ## How it works
 
 The window and everything in it is Blood, more than half of the finished file. Reading and making archives is done by
