@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include "locked.h"
+#include "many.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -441,6 +442,26 @@ static int unlock(struct archive *a, pc **parts, const int64_t *sizes, size_t n)
     return -1;
 }
 
+// Something like `notes.txt.gz`: one squeezed file, which doesn't say what it's called.
+static size_t lone(const char *path) {
+    static const char *ends[] = {".gz", ".bz2", ".xz", ".zst"};
+    size_t n = strlen(path);
+    for (int i = 0; i < 4; i++) {
+        size_t k = strlen(ends[i]), j = 0;
+        if (n <= k) continue;
+        while (j < k && (path[n - k + j] | 32) == (ends[i][j] | 32)) j++;
+        if (j == k) return k;
+    }
+    return 0;
+}
+static char *lone_name(const char *path) {
+    const char *slash = strrchr(path, '/'), *leaf = slash ? slash + 1 : path;
+    size_t k = lone(path), n = strlen(leaf);
+    char *out = strdup(n > k ? leaf : "file");
+    if (out && n > k) out[n - k] = 0;
+    return out;
+}
+
 // `all` gets the size of every volume together.
 static struct archive *open_archive(int64_t *all) {
     struct archive *a = archive_read_new();
@@ -460,6 +481,7 @@ static struct archive *open_archive(int64_t *all) {
     archive_read_support_format_lha(a);
     archive_read_support_format_cpio(a);
     archive_read_support_format_ar(a);
+    if (lone(job.path)) archive_read_support_format_raw(a);
     pc *parts[1001] = {0};
     static int64_t sizes[1001];
     entry_no = 0;
@@ -518,7 +540,7 @@ static int next(struct archive *a, struct archive_entry **e) {
     return -1;
 }
 
-static char block[131072];
+static char block[262144];
 // Tells the RAR readers not to unpack a solid archive just to get to the next name.
 int rawr_just_listing;
 extern unsigned long crc32(unsigned long crc, const unsigned char *p, unsigned n);
@@ -682,7 +704,8 @@ static int read_job(void) {
     int r = 0, ok = 1;
     list.n = 0;
     while (ok && !job.stop && (r = next(a, &e)) > 0) {
-        char *name = name_of(e, 0), *twin = NULL;
+        if (archive_format(a) == ARCHIVE_FORMAT_RAW && archive_filter_count(a) < 2) { blame("Unrecognized archive format", NULL); ok = 0; break; }
+        char *name = archive_format(a) == ARCHIVE_FORMAT_RAW ? lone_name(job.path) : name_of(e, 0), *twin = NULL;
         // Some old archives don't say what a file is.
         int type = archive_entry_filetype(e), dir = type == AE_IFDIR, plain = type == AE_IFREG || !type;
         if (plain && archive_entry_hardlink_is_set(e) && archive_entry_size(e) == 0) twin = name_of(e, 1);
@@ -843,6 +866,7 @@ static int pack_job(void) {
     if (archive_write_close(a) != ARCHIVE_OK && ok) { blame("no space", NULL); ok = 0; }
     archive_entry_free(e);
     archive_write_free(a);
+    many_rest();
     ok = ok && !job.stop;
     if (!ok) drop_file(p);
     free(p);

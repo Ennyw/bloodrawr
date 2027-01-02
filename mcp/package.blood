@@ -1,7 +1,7 @@
 /// BloodRawr without the window: an MCP server that lets an AI look inside archives.
 Package {
     name: "rawrmcp"
-    version: "1.1.0"
+    version: "1.1.1"
     entry: "rawrmcp.main"
     // Neither `.Net` nor `.Fs` is here, so Blood refuses to build this if its code tries to go online or write files.
     caps: [.Clock, .Env, .Stdio]

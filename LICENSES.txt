@@ -1,4 +1,4 @@
-BloodRawr includes these open source libraries, trimmed to fit on a floppy disk. Thank you to the people who
+BloodRawr includes these open source libraries, trimmed down to what it uses. Thank you to the people who
 actually did the hard part.
 
 

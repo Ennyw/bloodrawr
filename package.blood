@@ -1,7 +1,7 @@
 /// BloodRawr: a small archive manager with a very long trial.
 Package {
     name: "bloodrawr"
-    version: "2.0.0"
+    version: "2.0.1"
     entry: "bloodrawr.main"
     // No `.Net`: nothing in the Blood can go online. The one thing that does is the update arrow, in `native/win.c`.
     caps: [.Clock, .Env]
@@ -21,9 +21,11 @@ Package {
                 "native/unpack.c",
                 "native/crypto.c",
                 "native/locked.c",
+                "native/many.c",
                 "native/vendor/archive/archive_read_support_filter_compress.c",
                 "native/vendor/archive/archive_read_support_filter_zstd.c",
                 "native/vendor/archive/archive_read_support_format_ar.c",
+                "native/vendor/archive/archive_read_support_format_raw.c",
                 "native/vendor/archive/archive_read_support_format_cab.c",
                 "native/vendor/archive/archive_read_support_format_cpio.c",
                 "native/vendor/archive/archive_read_support_format_iso9660.c",

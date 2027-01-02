@@ -48,9 +48,9 @@ pub fn lower(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
-const ENDINGS: [str; 23] = [
+const ENDINGS: [str; 27] = [
     ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.z", ".7z.001", ".zip.001", ".tgz", ".txz", ".tbz2", ".tzst", ".zip", ".rar", ".7z",
-    ".tar", ".jar", ".iso", ".cab", ".deb", ".lha", ".lzh", ".cpio", ".ar",
+    ".tar", ".jar", ".iso", ".cab", ".deb", ".lha", ".lzh", ".cpio", ".ar", ".gz", ".bz2", ".xz", ".zst",
 ]
 
 /// The kinds that come with passwords.

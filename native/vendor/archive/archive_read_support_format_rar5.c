@@ -2036,7 +2036,15 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
 
 	/* Check if window_size is a sane value. Also, if the file is not
 	 * declared as a directory, disallow window_size == 0. */
-	if(window_size > (64 * 1024 * 1024) ||
+	/* BloodRawr: WinRAR makes windows of up to 4 GB. A file can't look back
+	 * past its own start, so one that stands alone gets by with less. */
+	if(window_size > (64 * 1024 * 1024) && rar5->main.solid == 0 &&
+	    unpacked_size > 0) {
+		while(window_size > (64 * 1024 * 1024) &&
+		    window_size / 2 >= unpacked_size)
+			window_size /= 2;
+	}
+	if(window_size > (uint64_t) 4 * 1024 * 1024 * 1024 ||
 	    (rar5->file.dir == 0 && window_size == 0))
 	{
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -2796,23 +2804,25 @@ static int init_unpack(struct rar5 *rar5) {
 	rar5->file.calculated_crc32 = 0;
 	init_window_mask(rar5);
 
-	free(rar5->cstate.window_buf);
 	free(rar5->cstate.filtered_buf);
-
-	rar5->cstate.window_buf = NULL;
-	rar5->cstate.window_buf_size = 0;
 	rar5->cstate.filtered_buf = NULL;
 
-	if(rar5->cstate.window_size > 0) {
-		rar5->cstate.window_buf = calloc(1, rar5->cstate.window_size);
-		if(rar5->cstate.window_buf == NULL)
-			return ARCHIVE_FATAL;
-		rar5->cstate.window_buf_size =
-		    (size_t) rar5->cstate.window_size;
-		rar5->cstate.filtered_buf = calloc(1,
-		    rar5->cstate.window_size);
-		if(rar5->cstate.filtered_buf == NULL)
-			return ARCHIVE_FATAL;
+	/* BloodRawr: keep the window from one file to the next. Getting a clean
+	 * one each time was most of the work when there are lots of small
+	 * files. A sound file never looks at what it hasn't written. */
+	if(rar5->cstate.window_buf == NULL ||
+	    rar5->cstate.window_buf_size != (size_t) rar5->cstate.window_size) {
+		free(rar5->cstate.window_buf);
+		rar5->cstate.window_buf = NULL;
+		rar5->cstate.window_buf_size = 0;
+		if(rar5->cstate.window_size > 0) {
+			rar5->cstate.window_buf = calloc(1,
+			    rar5->cstate.window_size);
+			if(rar5->cstate.window_buf == NULL)
+				return ARCHIVE_FATAL;
+			rar5->cstate.window_buf_size =
+			    (size_t) rar5->cstate.window_size;
+		}
 	}
 
 	clear_data_ready_stack(rar5);
@@ -3384,6 +3394,27 @@ static int copy_string(struct archive_read* a, int len, int dist) {
 	 * than buffers that do not overlap. This is why a simple memcpy(3)
 	 * call will not be enough. */
 
+	/* BloodRawr: most copies don't cross the end of the window. */
+	{
+		const size_t size = (size_t)cmask + 1;
+		const size_t to = (size_t)(write_ptr & (uint64_t)cmask);
+		const size_t from = (size_t)((write_ptr - (uint64_t)dist) & (uint64_t)cmask);
+		if(len > 0 && dist > 0 && to + (size_t)len <= size && from + (size_t)len <= size) {
+			uint8_t* d = rar5->cstate.window_buf + to;
+			const uint8_t* f = rar5->cstate.window_buf + from;
+			if(from + (size_t)len <= to || to + (size_t)len <= from) {
+				size_t n = (size_t)len;
+				while(n >= 16) { memcpy(d, f, 16); d += 16; f += 16; n -= 16; }
+				if(n & 8) { memcpy(d, f, 8); d += 8; f += 8; }
+				if(n & 4) { memcpy(d, f, 4); d += 4; f += 4; }
+				while(n & 3) { *d++ = *f++; n--; }
+			} else
+				for(i = 0; i < len; i++) d[i] = f[i];
+			rar5->cstate.write_ptr += len;
+			return ARCHIVE_OK;
+		}
+	}
+
 	for(i = 0; i < len; i++) {
 		const ssize_t write_idx = (write_ptr + i) & cmask;
 		const ssize_t read_idx = (write_ptr + i - dist) & cmask;
@@ -3422,6 +3453,38 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 			 * function has finished processing the block. */
 			rar5->cstate.block_parsing_finished = 1;
 			break;
+		}
+
+		/* BloodRawr: runs of plain bytes, without going the long way round
+		 * for each. It stops well short of the block's end, and of the
+		 * file's, and leaves everything else to the code below. */
+		if(rar5->cstate.cur_block_size > 16 &&
+		    (ssize_t)rar5->bits.in_addr < rar5->cstate.cur_block_size - 16) {
+			const struct decode_table* t = &rar5->cstate.ld;
+			const int quick = t->quick_bits;
+			const uint32_t top = (uint32_t)t->decode_len[quick];
+			const int64_t at = rar5->cstate.solid_offset;
+			int64_t w = rar5->cstate.write_ptr, most = w + 4096;
+			uint64_t bit = ((uint64_t)rar5->bits.in_addr << 3) + rar5->bits.bit_addr;
+			const uint64_t last = ((uint64_t)rar5->cstate.cur_block_size - 16) << 3;
+			if(most > rar5->file.unpacked_size) most = rar5->file.unpacked_size;
+			while(w < most && bit < last) {
+				const uint64_t v = archive_be64dec(p + (bit >> 3)) << (bit & 7);
+				const uint32_t bf = (uint32_t)(v >> 48) & 0xfffe;
+				uint32_t code;
+				if(bf >= top) break;
+				code = bf >> (16 - quick);
+				if(t->quick_num[code] >= 256) break;
+				rar5->cstate.window_buf[(at + w) & (int64_t)cmask] = (uint8_t)t->quick_num[code];
+				w++;
+				bit += t->quick_len[code];
+			}
+			if(w != rar5->cstate.write_ptr) {
+				rar5->cstate.write_ptr = w;
+				rar5->bits.in_addr = bit >> 3;
+				rar5->bits.bit_addr = bit & 7;
+				continue;
+			}
 		}
 
 		/* Decode the next literal. */

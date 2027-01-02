@@ -4,6 +4,12 @@
 #undef HAVE_LIBLZMA
 #undef HAVE_BZLIB_H
 #undef HAVE_LIBBZ2
+// Squashing is shared out between the cores.
+#include "../../many.h"
+#undef deflateInit2
+#define deflateInit2(s, level, method, bits, mem, how) many_start(s, level)
+#define deflate(s, flush) many_deflate(s, flush)
+#define deflateEnd(s) many_end(s)
 #include "archive_write_set_format_zip.inc"
 
 // From archive_write_set_format.c, which would otherwise pull in every other writer.

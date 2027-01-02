@@ -27,13 +27,14 @@ Opens RAR, 7z, ZIP and the rest, passwords and all. Half the size, free, and it 
 
 ## What it does
 
-- **Opens** RAR, 7z, ZIP, TAR, ISO, CAB, DEB, LHA and CPIO, TARs squeezed with gz, xz, bz2 or Zstandard, and split archives.
+- **Opens** RAR, 7z, ZIP, TAR, ISO, CAB, DEB, LHA and CPIO, split archives, and anything squeezed with
+  gz, xz, bz2 or Zstandard.
 - **Passwords** work on RAR, 7z and ZIP, old and new, even when the file names are hidden too. It asks once, and forgets it
   when you close the archive.
 - **Opens a file without extracting.** Double-click it. That works on an archive inside an archive too.
 - **Right-click** in Windows to open, extract here, extract to a folder, zip, or zip with a password. Press **Add to Windows** in the app
   to switch that on, or off again.
-- **Makes ZIPs**, locked with AES-256 if you like.
+- **Makes ZIPs** on every core you have, locked with AES-256 if you like.
 - **Extracts** several archives at once. Each goes in a new folder, so it never overwrites anything.
 - **Tests** an archive for damage before you blame it, and **updates itself** when you press the arrow.
 
@@ -102,7 +103,6 @@ any job. A little C connects them, takes the locks off RAR and 7z files, and add
 - Make RAR files, which only WinRAR is allowed to, or repair broken ones.
 - Hide the names in a ZIP. The password locks what's in the files, but anyone can see what they're called.
 - Open RARs from the 90s that have a password.
-- Open single squeezed files such as `.gz`. The one for AI does.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.
 - Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
 - Open old LHA files with Japanese names, on Linux.

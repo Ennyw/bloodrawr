@@ -206,6 +206,18 @@ test "opens the other kinds, and says when it can't" {
         more = unpack(mut s)
         run(mut s, more)
         assert s.status == "Extracted to box" && std.sys.Fs.read_text("$home/box/in/b.txt")? == "hi"
+        // One squeezed file, which doesn't say what it's called.
+        std.sys.Fs.write("$home/plans.txt.gz", unhex("1f8b08000000000002ff2b4e4d2e4a2d5128c849cc2b06002ccbc2990c000000"))?
+        more = receive(mut s, ["$home/plans.txt.gz"])
+        run(mut s, more)
+        assert s.open.is_some() && row_of(s, "plans.txt") == 1
+        more = unpack(mut s)
+        run(mut s, more)
+        assert !s.trouble && std.sys.Fs.read_text("${s.made}/plans.txt")? == "secret plans"
+        std.sys.Fs.write("$home/lies.gz", std.bytes.of_str("not squeezed at all"))?
+        more = receive(mut s, ["$home/lies.gz"])
+        run(mut s, more)
+        assert s.trouble
         // A disc that is only UDF, as Windows' own are.
         let disc = Vec.filled<u8>(65536, 0)
         let mark = "NSR02"

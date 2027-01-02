@@ -570,7 +570,7 @@ pub fn on(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
     true
 }
 
-pub const VERSION: str = "2.0.0"
+pub const VERSION: str = "2.0.1"
 
 /// The update arrow: looks, then fetches, then starts the new one.
 priv fn renew(mut s: App) needs { Native } {
