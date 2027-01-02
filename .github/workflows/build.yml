@@ -10,6 +10,9 @@ on:
       version:
         description: Draft a release with this version, such as 2.0.0
         required: false
+      add_to:
+        description: Put the one for AI on this release, which is out already
+        required: false
 permissions:
   contents: read
 env:
@@ -54,6 +57,8 @@ jobs:
         run: |
           blood test; if ($LASTEXITCODE) { exit 1 }
           blood build bloodrawr.main --release --opt z -o BloodRawr.exe; if ($LASTEXITCODE) { exit 1 }
+          cd mcp; blood test; if ($LASTEXITCODE) { exit 1 }
+          blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp.exe; if ($LASTEXITCODE) { exit 1 }
       - name: Run it
         shell: pwsh
         run: |
@@ -79,7 +84,9 @@ jobs:
           ./.github/open-with.ps1 -Archive "$here\Archive.zip" -Expect 'day one'
           Start-Process -Wait -NoNewWindow ./BloodRawr.exe -ArgumentList '--pose', $here, '--headless-render', 'dist/windows.png', '--frames', '3'
           if (-not (Test-Path dist/windows.png)) { throw "no picture" }
-          Copy-Item BloodRawr.exe, LICENSE, LICENSES.txt dist
+          # The AI one reads a locked RAR with the right password, and not with a wrong one.
+          ./.github/ask.ps1 -Server (Resolve-Path ./bloodrawr-mcp.exe).Path
+          Copy-Item BloodRawr.exe, bloodrawr-mcp.exe, LICENSE, LICENSES.txt dist
       - uses: actions/upload-artifact@v4
         with: { name: BloodRawr-windows, path: dist }
   linux:
@@ -111,9 +118,11 @@ jobs:
           blood test
           blood build bloodrawr.main --release --opt s --lto full -o BloodRawr
           strip BloodRawr
+          (cd mcp && blood test && blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp)
+          strip bloodrawr-mcp; ldd bloodrawr-mcp
           mkdir -p dist pack/BloodRawr
           cp BloodRawr LICENSE LICENSES.txt pack/BloodRawr/
-          tar -cJf dist/BloodRawr-linux.tar.xz -C pack BloodRawr
+          tar -cJf dist/BloodRawr-linux.tar.xz -C pack BloodRawr; cp bloodrawr-mcp dist/
       - name: Run it
         run: |
           ls -l BloodRawr dist; ldd BloodRawr
@@ -122,7 +131,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: dist }
   release:
-    if: inputs.version != ''
+    if: inputs.version != '' || inputs.add_to != ''
     needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -131,8 +140,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: got }
-      - env: { GH_TOKEN: "${{ github.token }}", V: "${{ inputs.version }}" }
+      - name: Pack the one for AI
+        run: |
+          mkdir -p ai/server
+          cp got/linux/bloodrawr-mcp got/BloodRawr-windows/bloodrawr-mcp.exe ai/server/; chmod +x ai/server/*
+          cp mcp/pack/manifest.json mcp/pack/icon.png LICENSE LICENSES.txt ai/
+          (cd ai && zip -9rX ../BloodRawr-MCP.mcpb .)
+      - if: inputs.version != ''
+        env: { GH_TOKEN: "${{ github.token }}", V: "${{ inputs.version }}" }
         run: |
           # The update arrow fetches BloodRawr.exe by that name, and compares the tag with the version in main.blood.
           grep -q "VERSION: str = \"$V\"" main.blood
-          gh release create "$V" --draft --target "$GITHUB_SHA" --title "BloodRawr $V" --notes-file .github/notes.md got/BloodRawr-windows/BloodRawr.exe got/linux/BloodRawr-linux.tar.xz
+          gh release create "$V" --draft --target "$GITHUB_SHA" --title "BloodRawr $V" --notes-file .github/notes.md got/BloodRawr-windows/BloodRawr.exe got/linux/BloodRawr-linux.tar.xz BloodRawr-MCP.mcpb
+      - if: inputs.add_to != ''
+        env: { GH_TOKEN: "${{ github.token }}", V: "${{ inputs.add_to }}" }
+        run: gh release upload "$V" BloodRawr-MCP.mcpb --clobber

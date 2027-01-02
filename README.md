@@ -12,7 +12,7 @@ Windows may say it "protected your PC": choose **More info**, then **Run anyway*
 **[Download BloodRawr for Linux](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz)**. Extract it and run `BloodRawr`. It needs 64-bit Linux from 2022 or
 later, such as Ubuntu 22.04 or Debian 12, and a Vulkan driver.
 
-**[Download BloodRawr for AI](https://github.com/Ennyw/bloodrawr/raw/main/download/BloodRawr-MCP.mcpb)**. No window at all: it's an MCP
+**[Download BloodRawr for AI](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb)**. No window at all: it's an MCP
 server that lets Claude and other AI apps look inside archives without extracting them. [How to set it up](mcp/README.md).
 
 Written in [Blood](https://github.com/anomalyco/blood) with a native window drawn on your graphics card. No installer, no account,
@@ -39,7 +39,7 @@ no Electron.
 | ISO, CAB, DEB, LHA, CPIO, TAR.ZST | Yes | Yes |
 | Single squeezed files, such as `.gz` and `.zst` | No | Yes |
 | ZIPs with a password | Yes, it asks | Yes, if you give it the password |
-| RARs and 7z files with a password | Yes, it asks | No |
+| RARs and 7z files with a password | Yes, it asks | Yes, if you give it the password |
 | Search inside archives, and archives inside those | You can open those, not search them | Yes |
 | Extract files | Yes | No, it only reads |
 | Make ZIPs, with or without a password | Yes | No |

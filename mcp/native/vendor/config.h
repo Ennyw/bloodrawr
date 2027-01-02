@@ -2,6 +2,33 @@
 #pragma once
 #if defined(_WIN32)
 #include "config_windows.h"
+#if !defined(__MINGW32__)
+#undef HAVE_UNISTD_H
+#undef HAVE_DIRENT_H
+#undef HAVE_PTHREAD_H
+#undef HAVE_STRINGS_H
+#undef HAVE_SYS_CDEFS_H
+#undef HAVE_SYS_PARAM_H
+#undef HAVE_SYS_TIME_H
+#undef HAVE_UTIME_H
+#undef HAVE_FSEEKO
+#undef HAVE_FTRUNCATE
+#undef HAVE_GETTIMEOFDAY
+#undef HAVE_MKSTEMP
+#undef HAVE_DECL_SSIZE_MAX
+#undef HAVE_XMLLITE_H
+#undef HAVE_LIBXMLLITE
+#ifndef mode_t
+#define mode_t unsigned short
+#endif
+#ifndef pid_t
+#define pid_t int
+#endif
+#ifndef ssize_t
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+#endif
+#endif
 #else
 #include "config_linux.h"
 #endif

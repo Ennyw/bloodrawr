@@ -75,6 +75,11 @@ static void la_arc4random_buf(void *, size_t);
  * This simply calls arc4random_buf function if the platform provides it.
  */
 
+#if defined(__linux__)
+#include <sys/random.h>
+#include <errno.h>
+#endif
+
 int
 archive_random(void *buf, size_t nbytes)
 {
@@ -95,6 +100,19 @@ archive_random(void *buf, size_t nbytes)
 	}
 
 	return ARCHIVE_OK;
+#elif defined(__linux__)
+	/* BloodRawr: straight from the kernel. glibc before 2.36 has no arc4random_buf. */
+	unsigned char *to = buf;
+	while (nbytes > 0) {
+		ssize_t n = getrandom(to, nbytes, 0);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			return ARCHIVE_FAILED;
+		}
+		to += n;
+		nbytes -= (size_t)n;
+	}
+	return (ARCHIVE_OK);
 #elif !defined(HAVE_ARC4RANDOM_BUF) && (!defined(_WIN32) || defined(__CYGWIN__))
 	la_arc4random_buf(buf, nbytes);
 	return ARCHIVE_OK;

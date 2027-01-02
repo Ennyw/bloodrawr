@@ -12,7 +12,7 @@ them, and save nothing to disk.
 - **`find`** searches an archive, or every archive in a folder, and the archives inside those.
 
 It opens RAR, 7z, ZIP, TAR, CAB, ISO, DEB, LHA and CPIO, files squeezed with gz, xz, bz2 or zst, split archives,
-self-extracting ones, and ZIPs with a password you give it.
+self-extracting ones, and RAR, 7z and ZIP files with a password you give it.
 
 ## Does an AI need it?
 
@@ -55,7 +55,7 @@ bloodrawr-mcp find ~/Downloads "order 9917" "*.log"
 
 - It opens any archive your account can read, and your AI app sees whatever it reads out of one.
 - ISOs that are only UDF, such as the ones Windows comes on, look nearly empty to it.
-- It can't open locked RAR or 7z files, installers made with NSIS or Inno Setup, or ARJ.
+- It can't open a locked RAR or 7z that's inside another archive, installers made with NSIS or Inno Setup, or ARJ.
 - An archive inside another one has to be under 256 MB.
 - Searching a Word or Excel file looks through its raw XML, so it can miss words that Office has split up.
 

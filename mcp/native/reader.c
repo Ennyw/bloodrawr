@@ -1,6 +1,8 @@
 // Walks an archive one entry at a time, and into the archives inside it. It only reads: nothing here writes to
 // the disk. An inner archive is held in memory, so there's a limit on its size. One walk at a time.
 #include "unpack.c"
+#include "locked.h"
+extern unsigned long crc32(unsigned long crc, const unsigned char *p, unsigned n);
 
 // How deep archives can be inside each other.
 enum { DEEP = 6 };
@@ -21,6 +23,60 @@ typedef struct {
 static level deck[DEEP];
 static int depth;
 static char *secret;
+
+// A locked RAR or 7z on disk, read as if it wasn't.
+int rawr_just_listing;
+static veil *bare;
+static int64_t under_at;
+static unsigned long crc_now;
+static uint64_t entry_no;
+static la_ssize_t under_read(struct archive *a, void *with, const void **out) {
+    static char room[262144];
+    int64_t n = veil_read(bare, under_at, room, sizeof room);
+    (void)with;
+    if (n < 0) { archive_set_error(a, -1, "Truncated"); return -1; }
+    under_at += n;
+    *out = room;
+    return (la_ssize_t)n;
+}
+static la_int64_t under_seek(struct archive *a, void *with, la_int64_t to, int from) {
+    (void)a; (void)with;
+    int64_t at = from == SEEK_SET ? to : from == SEEK_CUR ? under_at + to : veil_size(bare) + to;
+    if (at < 0) return ARCHIVE_FATAL;
+    return under_at = at;
+}
+static la_int64_t under_skip(struct archive *a, void *with, la_int64_t n) {
+    (void)a; (void)with;
+    if (n > veil_size(bare) - under_at) n = veil_size(bare) - under_at;
+    under_at += n;
+    return n;
+}
+static int under_close(struct archive *a, void *with) { (void)a; (void)with; veil_close(bare); bare = NULL; return ARCHIVE_OK; }
+
+// Opens the volumes with their lock off. 1 when it did, 0 when there isn't one, -1 with `why` filled in.
+static int unlock(struct archive *a, pc **parts, const int64_t *sizes, size_t n) {
+    FILE **files = calloc(n, sizeof *files);
+    size_t k = 0;
+    int why = VEIL_NONE, r;
+    if (!files) return 0;
+    while (k < n && (files[k] = open_file(parts[k]))) k++;
+    bare = k == n ? veil_open(files, sizes, n, secret, &why) : NULL;
+    if (!bare) while (k) fclose(files[--k]);
+    free(files);
+    if (why == VEIL_WRONG) { blame("incorrect passphrase", NULL); return -1; }
+    if (why == VEIL_OLD) { blame("ancient lock", NULL); return -1; }
+    if (!bare) return 0;
+    under_at = 0;
+    archive_read_set_read_callback(a, under_read);
+    archive_read_set_seek_callback(a, under_seek);
+    archive_read_set_skip_callback(a, under_skip);
+    archive_read_set_close_callback(a, under_close);
+    archive_read_set_callback_data(a, NULL);
+    r = archive_read_open1(a);
+    if (r == ARCHIVE_OK) return 1;
+    blame(veil_sure(bare) ? archive_error_string(a) : "incorrect passphrase", NULL);
+    return -1;
+}
 
 static la_ssize_t mem_read(struct archive *a, void *with, const void **out) {
     level *l = with;
@@ -100,7 +156,10 @@ static int open_level(uint8_t *mem, size_t mem_n) {
             r = archive_read_open(l->a, l, NULL, mem_read, NULL);
         } else {
             pc *parts[1001] = {0};
+            static int64_t sizes[1001];
             size_t n = 0;
+            entry_no = 0;
+            crc_now = 0;
             job.packed = 0;
             for (; n < 1000; n++) {
                 char *name = volume(job.path, (int)n);
@@ -110,9 +169,16 @@ static int open_level(uint8_t *mem, size_t mem_n) {
                 free(name);
                 if (!p || !look(p, &size, &when, &dir) || dir) { free(p); break; }
                 job.packed += size;
+                sizes[n] = size;
                 parts[n] = p;
             }
             if (!n) { blame("gone", NULL); break; }
+            int done = secret && *secret && !raw ? unlock(l->a, parts, sizes, n) : 0;
+            if (done) {
+                while (n) free(parts[--n]);
+                if (done < 0) break;
+                r = ARCHIVE_OK;
+            } else
 #ifdef _WIN32
             r = archive_read_open_filenames_w(l->a, (const wchar_t **)parts, 262144);
 #else
@@ -128,7 +194,7 @@ static int open_level(uint8_t *mem, size_t mem_n) {
                 return 1;
             }
         }
-        blame(archive_read_has_encrypted_entries(l->a) > 0 ? "password" : archive_error_string(l->a), NULL);
+        blame(bare && !mem && !veil_sure(bare) ? "incorrect passphrase" : archive_read_has_encrypted_entries(l->a) > 0 ? "password" : archive_error_string(l->a), NULL);
         int squeezed = archive_filter_count(l->a) > 1 && strstr(job.why, "nrecognized");
         archive_read_free(l->a);
         l->a = NULL;
@@ -164,6 +230,7 @@ uint32_t blood_rawr_next(void) {
     int r = l->early_r;
     if (!l->early) do r = archive_read_next_header(l->a, &l->e); while (r == ARCHIVE_RETRY);
     l->early = 0;
+    if (depth == 1) { entry_no++; crc_now = 0; }
     if (fine(r)) {
         free(l->name);
         l->name = l->only ? strdup(l->only) : name_of(l->e, 0);
@@ -233,10 +300,14 @@ int64_t blood_rawr_read(uint8_t *out, size_t cap) {
         if (n < 0) {
             if (got) break;
             struct archive *a = deck[depth - 1].a;
-            blame(blood_rawr_flags() & IS_LOCKED && !(secret && *secret) ? "password" : archive_error_string(a), NULL);
+            blame(depth == 1 && bare && !veil_sure(bare) ? "incorrect passphrase" : blood_rawr_flags() & IS_LOCKED && !(secret && *secret) ? "password" : archive_error_string(a), NULL);
             return -1;
         }
-        if (!n) break;
+        if (!n) {
+            if (depth == 1 && bare && !veil_good(bare, entry_no - 1, (uint32_t)crc_now)) { blame("incorrect passphrase", NULL); return -1; }
+            break;
+        }
+        if (depth == 1 && bare) crc_now = crc32(crc_now, out + got, (unsigned)n);
         got += (size_t)n;
     }
     return (int64_t)got;

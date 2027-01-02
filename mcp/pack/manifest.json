@@ -1,0 +1,27 @@
+{
+  "manifest_version": "0.3",
+  "name": "bloodrawr",
+  "display_name": "BloodRawr",
+  "version": "1.1.0",
+  "description": "Lets Claude look inside RAR, 7z, ZIP and other archives without extracting them.",
+  "long_description": "Ask what's in an archive, read one file out of it, or search every archive in a folder, including archives inside archives. It only reads: nothing is extracted, saved or sent anywhere by BloodRawr. No trial popup.",
+  "author": { "name": "Ennyw", "url": "https://github.com/Ennyw" },
+  "repository": { "type": "git", "url": "https://github.com/Ennyw/bloodrawr" },
+  "license": "MIT",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/bloodrawr-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/bloodrawr-mcp",
+      "args": [],
+      "platform_overrides": { "win32": { "command": "${__dirname}/server/bloodrawr-mcp.exe" } }
+    }
+  },
+  "tools": [
+    { "name": "peek", "description": "See what's in an archive" },
+    { "name": "read", "description": "Read one file straight out of an archive" },
+    { "name": "find", "description": "Search inside archives, and archives inside those" }
+  ],
+  "compatibility": { "platforms": ["win32", "linux"] }
+}

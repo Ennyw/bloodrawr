@@ -111,9 +111,10 @@ pub fn trouble() -> str needs { Reader } {
     if low == "memory" { return "there isn't enough memory" }
     if low == "big" { return "it's over ${size_text(MOST_INNER)}, too big to open while it's inside another archive. Extract it first" }
     if low == "deep" { return "it's too many archives deep" }
+    if low == "ancient lock" { return "it has a password from the 90s (RAR 2), which can't be opened here" }
     if low.contains("incorrect passphrase") { return "that password is wrong" }
     if low.contains("password") || low.contains("passphrase") || low.contains("encrypt") || low.contains("crypto") {
-        return "it's locked with a password. For a ZIP, ask the user for it and pass `password`. Locked RAR and 7z files can't be opened here"
+        return "it's locked with a password. Ask the user for it and pass `password`. One locked inside another archive only opens if it's a ZIP"
     }
     if low.contains("unrecognized archive") { return "it isn't an archive that BloodRawr knows" }
     if low.contains("seek error") { return "it's cut short, or a part of it is missing. If it's split, check that every part is in the same folder" }
