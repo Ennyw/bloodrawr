@@ -87,9 +87,12 @@ test "browse, zip, look inside, pick, extract, test and find" {
         defer { td.close() catch { _ => {} } }
         let home = td.join("home")?
         std.sys.Fs.make_dir_all("$home/Trip/day one")?
+        // Windows won't have a star in a name, so there's nothing to tidy there.
+        let odd_name = if std.os.windows() { "[odd] n\u{e4}me.txt" } else { "[odd] *n\u{e4}me.txt" }
+        let odd_out = if std.os.windows() { "[odd] n\u{e4}me.txt" } else { "[odd] _n\u{e4}me.txt" }
         std.sys.Fs.make_dir_all("$home/Trip/nothing yet")?
         std.sys.write_text("$home/Trip/plan.txt", "leave at nine")?
-        std.sys.write_text("$home/Trip/day one/[odd] *n\u{e4}me.txt", "odd")?
+        std.sys.write_text("$home/Trip/day one/$odd_name", "odd")?
         let big: Vec<u8> = [(i % 251).to_u8() for i in 0..6000000u64]
         std.sys.Fs.write("$home/Trip/day one/big.bin", big.clone())?
         let s = new_app()
@@ -118,7 +121,7 @@ test "browse, zip, look inside, pick, extract, test and find" {
         run(mut s, more)
         assert s.status == "Extracted to Trip (2)"
         assert std.sys.Fs.read("$home/Trip (2)/Trip/day one/big.bin")? == big
-        assert std.sys.Fs.read_text("$home/Trip (2)/Trip/day one/[odd] _n\u{e4}me.txt")? == "odd"
+        assert std.sys.Fs.read_text("$home/Trip (2)/Trip/day one/$odd_out")? == "odd"
         assert !std.sys.Fs.exists("$home/Trip (2)/Trip/plan.txt")?
 
         // Two archives picked on disk come out one after the other, empty folders and all.
