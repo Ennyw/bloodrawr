@@ -414,6 +414,27 @@ uint32_t blood_rawr_light(uint32_t want) {
     return c == 'l';
 }
 
+// Whether the popup's due: the first time ever, then after `gap` days without one. Saying yes starts the count again.
+uint32_t blood_rawr_due(uint32_t today, uint32_t gap) {
+    const char *home = getenv("HOME"), *config = getenv("XDG_CONFIG_HOME");
+    char dir[4000], file[4096];
+    if (config && *config) snprintf(dir, sizeof dir, "%s", config);
+    else if (home && *home) snprintf(dir, sizeof dir, "%s/.config", home);
+    else return 0;
+    snprintf(file, sizeof file, "%s/bloodrawr-popup", dir);
+    unsigned last = 0;
+    FILE *f = fopen(file, "re");
+    int had = f && fscanf(f, "%u", &last) == 1;
+    if (f) fclose(f);
+    if (had && last <= today && today - last < gap) return 0;
+    (void)mkdir(dir, 0700);
+    f = fopen(file, "we");
+    if (!f) return 0;
+    fprintf(f, "%u\n", today);
+    fclose(f);
+    return 1;
+}
+
 // Explorer's menu is a Windows thing. Here one program already gets every file at once, so there's nobody to wait for.
 uint32_t blood_rawr_menu(uint32_t want) { (void)want; return 2; }
 uint32_t blood_rawr_gather(const uint8_t *text, size_t len) { named = 1; blood_rawr_start(text, len); return 1; }

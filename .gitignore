@@ -2,3 +2,4 @@
 *.zip
 .blood/
 !download/BloodRawr.zip
+__pycache__/

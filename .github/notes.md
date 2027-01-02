@@ -6,7 +6,11 @@ Pick some files and press **Rawr this**, or right-click them in Windows.
 - **Quicker to make than a RAR, and smaller.** The same 400 MB folder took 23 seconds and came to 143 MB. RAR took 41 seconds and came to 161 MB. Both had 5% for repairs.
 - **With a password, even the file names are hidden.**
 - **Nobody's locked in.** It's a 7z underneath, so rename it to `.7z` and 7-Zip opens it.
-- **All of it is written in Blood.** [Have a look](https://github.com/Ennyw/bloodrawr/tree/main/rawr).
+- **It's open.** [One page](https://github.com/Ennyw/bloodrawr/blob/main/rawr/FORMAT.md) says how the format works, and you can [race it yourself](https://github.com/Ennyw/bloodrawr/tree/main/bench).
+
+**Your AI can make them too.** Tell it to pack a folder into a `.rawr` and it does. It never changes, overwrites or deletes your files.
+
+The trial popup has calmed down too. It's once a week now.
 
 It still opens RAR, 7z, ZIP and the rest, and makes ZIPs. [Here's everything it does](https://github.com/Ennyw/bloodrawr#readme).
 

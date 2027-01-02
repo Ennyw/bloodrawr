@@ -1,0 +1,88 @@
+/// Making a `.rawr`, which is the only thing here that writes to disk. It only ever makes a new file.
+namespace rawrmcp
+
+pub extern service Maker {
+    fn make(@ptr out: [u8], out_n: std.ffi.CSize, @ptr pass: [u8], pass_n: std.ffi.CSize, @ptr names: [u8], names_n: std.ffi.CSize) -> u32 = "blood_rawr_make";
+    fn made(ms: u32) -> u32 = "blood_rawr_made";
+    fn permille() -> u32 = "blood_rawr_made_permille";
+    fn links() -> u32 = "blood_rawr_made_links";
+    fn why(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_made_why";
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct MakeArgs {
+    pub paths: Vec<str>
+    pub out: Option<str> = .None
+    pub password: Option<str> = .None
+}
+
+/// What's being made, from one question to the next.
+pub struct Oven { pub asked: str = "", pub out: str = "", pub since: i64 = 0 }
+
+priv fn there(path: str) -> u32 needs { Reader } { Reader.look(std.bytes.of_str(path), count(path.len())) }
+
+priv fn bare(path: str) -> str {
+    let p = path.clone()
+    while p.len() > 1 && (p.ends_with("/") || p.ends_with("\\")) && !p.ends_with(":\\") { p = p[0..p.len() - 1].clone() }
+    p
+}
+/// Starts at the top of a drive, or of everything, so there's no telling what it means from one day to the next.
+priv fn is_full(p: str) -> bool { p.starts_with("/") || p.starts_with("\\\\") || (p.len() > 2 && p.byte(1) == ':' && (p.byte(2) == '\\' || p.byte(2) == '/')) }
+
+pub fn make(a: MakeArgs, mut oven: Oven, patience_ms: u32) -> Answer needs { Maker, Reader, std.sys.Clock, std.sys.Env } {
+    let asked = "${std.text.join(a.paths, "\n")}\n\n${a.out ?? ""}\n\n${a.password ?? ""}"
+    if oven.asked != "" && oven.asked != asked {
+        if Maker.made(0) == 1 { return sorry("I'm still making ${oven.out}, which is ${Maker.permille() / 10}% done. One at a time.") }
+        oven.asked = ""
+    }
+    if oven.asked == "" {
+        if a.paths.is_empty() { return sorry("Say what goes in it.") }
+        let paths: Vec<str> = []
+        for given in a.paths {
+            let p = bare(tidy_path(given))
+            if p.contains("\n") || !is_full(p) { return sorry("I need the full path of $p, such as C:\\Games\\Some Game or /home/me/photos.") }
+            if leaf(p) == "" || p.len() < 4 { return sorry("That's a whole drive. Pick a folder.") }
+            if there(p) == 0 { return sorry("There's nothing at $p.") }
+            paths.push(p)
+        }
+        let name = leaf(paths[0])
+        let home = paths[0][0..paths[0].len() - name.len()].clone()
+        let stem = if paths.len() == 1 { name.clone() } else { "Archive" }
+        let out = "$home$stem.rawr"
+        if a.out is .Some(given) {
+            out = tidy_path(given)
+            if out.contains("\n") || !is_full(out) { return sorry("I need the full path of where to put it.") }
+            if there(out) == 2 { out = "${bare(out)}/$stem.rawr" } else if !lower(out).ends_with(".rawr") { out = "$out.rawr" }
+        }
+        // Nothing that's there already gets touched.
+        let base = out[0..out.len() - 5].clone()
+        let n: u64 = 2
+        while there(out) != 0 && n < 1000 { out = "$base ($n).rawr"; n += 1 }
+        let pass = a.password ?? ""
+        let names = std.text.join(paths, "\n")
+        if Maker.make(std.bytes.of_str(out), count(out.len()), std.bytes.of_str(pass), count(pass.len()), std.bytes.of_str(names), count(names.len())) == 0 { return sorry("I couldn't start. Try again.") }
+        oven = Oven { asked: asked, out: out, since: std.sys.Clock.wall().ns / 1000000000 }
+    }
+    let now = Maker.made(patience_ms)
+    let took = std.num.max(std.sys.Clock.wall().ns / 1000000000 - oven.since, 0).to_u64()
+    if now == 1 { return Answer { text: "Still making ${oven.out}: ${Maker.permille() / 10}% done after ${many(took, "second")}. It carries on by itself. Ask again with exactly the same arguments to see how it's getting on." } }
+    let out = std.mem.replace(mut oven, Oven {}).out
+    if now == 2 {
+        let links = Maker.links().to_u64()
+        let extra = if links > 0 { " ${many(links, "link")} in there ${if links == 1 { "was" } else { "were" }} left out." } else { "" }
+        let locked = if (a.password ?? "") != "" { " It's locked, names and all. Nobody can open it without the password, so make sure the user has it." } else { "" }
+        return Answer { text: "Made $out in ${if took == 0 { "under a second" } else { many(took, "second") }}.$extra$locked It has 5% spare in it to mend itself with. BloodRawr opens it, and so does 7-Zip if it's renamed to .7z. The files that went in haven't been touched." }
+    }
+    let room = Vec.filled<u8>(600, 0)
+    let n = Maker.why(mut room.items.slice_mut(0, 600), count(600))
+    let why = plain(room.view_of()[0..n])
+    let cut = why.find("\n") ?? why.len()
+    sorry(match why[0..cut] {
+        "read" => "I couldn't read ${why[std.num.min(cut + 1, why.len())..why.len()]}, so nothing was made. Something else may have it open, or this app isn't allowed to."
+        "write" => "I'm not allowed to make $out. Somewhere else, with `out`?"
+        "no space" => "The disk filled up, so nothing was made."
+        "empty" => "There's nothing in there."
+        _ => "It went wrong, so nothing was made. Sorry."
+    })
+}

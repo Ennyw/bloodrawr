@@ -164,6 +164,15 @@ uint32_t blood_rawr_light(uint32_t want) {
     return on;
 }
 
+// Whether the popup's due: the first time ever, then after `gap` days without one. Saying yes starts the count again.
+uint32_t blood_rawr_due(uint32_t today, uint32_t gap) {
+    DWORD last = 0, n = sizeof last;
+    int had = !RegGetValueW(HKEY_CURRENT_USER, L"Software\\BloodRawr", L"Popup", RRF_RT_REG_DWORD, NULL, &last, &n);
+    if (had && last <= today && today - last < gap) return 0;
+    last = today;
+    return !RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\BloodRawr", L"Popup", REG_DWORD, &last, sizeof last);
+}
+
 // ------------------------------------------------------------------ Explorer's right-click menu
 // Having one, and waiting for the other files, are M2AF's work:
 // https://github.com/Ennyw/bloodrawr/pull/4

@@ -2,8 +2,9 @@
 
 <h1 align="center">BloodRawr</h1>
 
-<p align="center"><b>You can delete WinRAR now.</b><br>
-Opens RAR, 7z, ZIP and the rest, and makes archives that heal themselves. Free, and it has teeth.</p>
+<p align="center"><b>Archives that heal themselves.</b><br>
+Opens RAR, 7z, ZIP and the rest. Makes <code>.rawr</code> files, which repair their own damage. Free, and it has teeth.<br>
+You can delete WinRAR now.</p>
 
 <p align="center">
 <a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/Download-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Windows"></a>
@@ -12,17 +13,18 @@ Opens RAR, 7z, ZIP and the rest, and makes archives that heal themselves. Free, 
 </p>
 
 <p align="center">
-<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-A30C1B?labelColor=2b0509" alt="Written in Blood"></a>
-<a href="https://ngmisl.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Awesome-Blood-A30C1B?labelColor=2b0509" alt="Awesome Blood"></a>
 <img src="https://img.shields.io/badge/size-2.6_MB-A30C1B?labelColor=2b0509" alt="2.6 MB">
 <img src="https://img.shields.io/badge/free_trial-day_eleven_thousand_and_something-A30C1B?labelColor=2b0509" alt="Free trial: day eleven thousand and something">
 <a href="https://github.com/Ennyw/bloodrawr/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ennyw/bloodrawr/build.yml?branch=main&label=tests&labelColor=2b0509&color=A30C1B" alt="Tests"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-A30C1B?labelColor=2b0509" alt="MIT licence"></a>
+<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-A30C1B?labelColor=2b0509" alt="Written in Blood"></a>
+<a href="https://ngmisl.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Awesome-Blood-A30C1B?labelColor=2b0509" alt="Awesome Blood"></a>
 </p>
 
 ![A mouth full of teeth eats RAR, 7z, ZIP, TAR and ISO files, asks for a password, looks inside an archive inside an archive, and extracts from the right-click menu](docs/cut.gif)
 
 > It's the archive manager you'll never pay for. You get a 40-day free trial, and you're on day eleven thousand and something.
+> It reminds you once a week.
 > There's a button to buy a licence. Go on. See what happens.
 
 ## Meet .rawr
@@ -34,7 +36,7 @@ RAR files belong to WinRAR, and nobody else is allowed to make them. So here's a
 - **It's quicker to make than a RAR, and smaller.** See below.
 - **Passwords hide everything,** names included.
 - **Nobody's locked in.** It's a 7z underneath. Rename it to `.7z` and 7-Zip opens it.
-- **It's all written in Blood:** the squeezing, the locking, the healing and the opening. [Have a look](rawr).
+- **It's open.** [One page](rawr/FORMAT.md) says how it works, so anyone can support it, and no permission is needed.
 
 | The same 400 MB folder, 5,600 files | Time | Size |
 | --- | --- | --- |
@@ -45,7 +47,7 @@ RAR files belong to WinRAR, and nobody else is allowed to make them. So here's a
 | 7z, normal setting, which can't be repaired | 90 s | 127 MB |
 
 That's programs, documents, code and some photos, on 2 cores. If size is all you care about, 7-Zip on its normal setting still wins. Yours will differ:
-things that are squeezed already, such as films, don't get smaller in any of them.
+things that are squeezed already, such as films, don't get smaller in any of them. [Race them on your own files](bench).
 
 **What it's for:** a big download where one bad chunk would mean starting again. Photos on a USB stick you won't look at for ten years. A folder
 whose file names say too much.
@@ -77,14 +79,22 @@ whose file names say too much.
 | --- | --- |
 | **Windows 10 and 11** | Run [`BloodRawr.exe`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe). That's the whole thing. There's nothing to install. |
 | **Linux**, 64-bit, from 2022 or later | Extract [`BloodRawr-linux.tar.xz`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz) and run `BloodRawr`. It needs a Vulkan driver. |
+| **Scripts** | `BloodRawr.exe --rawr "C:\some folder"` makes `some folder.rawr` beside it and closes. `--unzip` with an archive extracts it to a new folder. |
 | **Claude and other AI apps** | [`BloodRawr-MCP.mcpb`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb). [How to set it up](mcp/README.md). |
 
-It isn't signed yet. Windows may say it "protected your PC": choose **More info**, then **Run anyway**, if you're happy to.
+It isn't signed yet, though [that's being sorted](SIGNING.md). Windows may say it "protected your PC": choose **More info**, then **Run anyway**,
+if you're happy to.
+
+**To remove it,** press **Remove from Windows** in the app if you'd added it to the right-click menu, then delete the file. What's left is one small setting: on
+Windows, `HKEY_CURRENT_USER\Software\BloodRawr`. On Linux, `~/.config/bloodrawr` and `~/.config/bloodrawr-popup`.
 
 ## Let your AI look inside
 
 There's one with no window at all: an MCP server, so you can ask "which of these backups has my CV in it?" and your AI goes and finds out.
-It searches inside archives, and archives inside those, without extracting any of them. It only reads, and it never goes online.
+It searches inside archives, and archives inside those, without extracting any of them.
+
+It makes them too. "Pack my game mods folder into a .rawr" is all it takes, and it goes off and does it. It never changes, overwrites or deletes your files, and it
+never goes online.
 
 ## Next to WinRAR
 

@@ -1,15 +1,17 @@
 # BloodRawr for AI
 
 Someone said nobody needs an archive manager now that AI can extract everything. Fair. So this is BloodRawr for the AI.
-No window, no trial popup, about 800 KB.
+No window, no trial popup, about 1 MB.
 
-It's an [MCP](https://modelcontextprotocol.io) server with three tools. They look inside archives without extracting
-them, and save nothing to disk.
+It's an [MCP](https://modelcontextprotocol.io) server with four tools. Three look inside archives without extracting
+them, and save nothing to disk. The fourth makes one.
 
 - **`peek`** says what's in an archive. Small ones are listed. Big ones are summed up, with warnings about passwords,
   damage, zip bombs and names that try to escape the folder.
 - **`read`** gets one file out: text a page at a time, pictures as pictures.
 - **`find`** searches an archive, or every archive in a folder, and the archives inside those.
+- **`make`** packs files and folders into a new [`.rawr`](../rawr/FORMAT.md), which can repair itself, with a password if you like. Ask for it in plain words: "pack
+  my game mods folder into a .rawr". It never changes, overwrites or deletes anything. Big folders take minutes, and it says how far it's got.
 
 It opens RAR, 7z, ZIP, `.rawr`, TAR, CAB, ISO, DEB, LHA and CPIO, files squeezed with gz, xz, bz2 or zst, split archives,
 self-extracting ones, and RAR, 7z and ZIP files with a password you give it.
@@ -49,6 +51,7 @@ It works without an AI too:
 ```sh
 bloodrawr-mcp peek backup.rar
 bloodrawr-mcp find ~/Downloads "order 9917" "*.log"
+bloodrawr-mcp make ~/games/mods
 ```
 
 ## Worth knowing

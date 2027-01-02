@@ -3,8 +3,8 @@
   "name": "bloodrawr",
   "display_name": "BloodRawr",
   "version": "1.2.0",
-  "description": "Lets Claude look inside RAR, 7z, ZIP and other archives without extracting them.",
-  "long_description": "Ask what's in an archive, read one file out of it, or search every archive in a folder, including archives inside archives. It only reads: nothing is extracted, saved or sent anywhere by BloodRawr. No trial popup.",
+  "description": "Lets Claude look inside RAR, 7z, ZIP and other archives without extracting them, and make ones that repair themselves.",
+  "long_description": "Ask what's in an archive, read one file out of it, or search every archive in a folder, including archives inside archives. Or have a folder packed into a .rawr, an archive that can repair itself. It never changes, overwrites or deletes your files, and sends nothing anywhere. No trial popup.",
   "author": { "name": "Ennyw", "url": "https://github.com/Ennyw" },
   "repository": { "type": "git", "url": "https://github.com/Ennyw/bloodrawr" },
   "license": "MIT",
@@ -21,7 +21,8 @@
   "tools": [
     { "name": "peek", "description": "See what's in an archive" },
     { "name": "read", "description": "Read one file straight out of an archive" },
-    { "name": "find", "description": "Search inside archives, and archives inside those" }
+    { "name": "find", "description": "Search inside archives, and archives inside those" },
+    { "name": "make", "description": "Pack files and folders into a new .rawr that can repair itself" }
   ],
   "compatibility": { "platforms": ["win32", "linux"] }
 }

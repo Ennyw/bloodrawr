@@ -85,6 +85,8 @@ jobs:
           if (-not (Test-Path 'try\Archive\day one\diary.txt')) { throw "nothing was unzipped to a folder" }
           ./.github/open-with.ps1 -Archive "$here\Archive.zip" -Expect 'day one'
           ./.github/rawr.ps1
+          ./bench/bench.ps1 "$env:ProgramFiles\Git" -BloodRawr ./BloodRawr.exe
+          if (Get-ChildItem $env:TEMP -Filter rawr-bench-*) { throw "the race left something behind" }
           Start-Process -Wait -NoNewWindow ./BloodRawr.exe -ArgumentList '--pose', $here, '--headless-render', 'dist/windows.png', '--frames', '3'
           if (-not (Test-Path dist/windows.png)) { throw "no picture" }
           # The AI one reads a locked RAR with the right password, and not with a wrong one.
@@ -120,6 +122,7 @@ jobs:
           export BLOOD_CC="$HOME/slim/bin/slim-clang"
           blood build bloodrawr.main --release --opt s --lto full -o BloodRawr
           RAWR_ENGINE="$PWD/BloodRawr" blood test
+          python3 .github/agree.py ./BloodRawr
           strip BloodRawr
           (cd mcp && blood test && blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp)
           strip bloodrawr-mcp; ldd bloodrawr-mcp

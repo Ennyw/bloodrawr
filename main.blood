@@ -815,6 +815,7 @@ pub extern service Native {
     fn look(@ptr path: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_look";
     fn downloads(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_downloads";
     fn light(want: u32) -> u32 = "blood_rawr_light";
+    fn due(today: u32, gap: u32) -> u32 = "blood_rawr_due";
     fn engine(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_engine";
     fn choose(@ptr dir: [u8], n: std.ffi.CSize) = "blood_rawr_choose";
     fn show(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_show";
@@ -892,7 +893,11 @@ pub fn main() -> u8 {
             s.quick = true
             s.sheet = .None
             given = ""
-        } else if pose(mut s, args) { given = "\n" } else { s.update = Native.update(3, std.bytes.of_str(VERSION), size_of(VERSION)) }
+        } else if pose(mut s, args) { given = "\n" } else {
+            // It's only funny now and then.
+            if Native.due(day.to_u32(), 7) == 0 { s.sheet = .None }
+            s.update = Native.update(3, std.bytes.of_str(VERSION), size_of(VERSION))
+        }
         s.menu = if s.menu == 2 { Native.menu(2) } else { s.menu }
         Native.start(std.bytes.of_str(given), size_of(given))
         let (w, h) = if errand != "" { (640.0f32, 480.0f32) } else { (1000.0f32, 700.0f32) }
