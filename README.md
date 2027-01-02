@@ -1,95 +1,140 @@
-# BloodRawr
+<p align="center"><img src="docs/logo.svg" width="112" alt=""></p>
 
-[![Awesome Blood](https://img.shields.io/badge/Awesome-Blood-7a1f2b)](https://ngmisl.github.io/awesome-blood/)
+<h1 align="center">BloodRawr</h1>
 
-The archive manager you'll never pay for. You're on a 40-day free trial. It's day eleven thousand and something.
+<p align="center"><b>You can delete WinRAR now.</b><br>
+Opens RAR, 7z, ZIP and the rest, passwords and all. Half the size, free, and it has teeth.</p>
 
-![The trial popup: your 40-day free trial, day 11,574](docs/popup.png)
+<p align="center">
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/Download-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Windows"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/Download-Linux-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Linux"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/Download-For_your_AI-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for your AI"></a>
+</p>
 
-**[Download BloodRawr for Windows](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe)**. It's one file, so there's nothing to install: run it. It isn't signed, so
-Windows may say it "protected your PC": choose **More info**, then **Run anyway**.
+<p align="center">
+<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-A30C1B?labelColor=2b0509" alt="Written in Blood"></a>
+<a href="https://ngmisl.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Awesome-Blood-A30C1B?labelColor=2b0509" alt="Awesome Blood"></a>
+<img src="https://img.shields.io/badge/size-2_MB-A30C1B?labelColor=2b0509" alt="2 MB">
+<img src="https://img.shields.io/badge/free_trial-day_eleven_thousand_and_something-A30C1B?labelColor=2b0509" alt="Free trial: day eleven thousand and something">
+<a href="https://github.com/Ennyw/bloodrawr/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ennyw/bloodrawr/build.yml?branch=main&label=tests&labelColor=2b0509&color=A30C1B" alt="Tests"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-A30C1B?labelColor=2b0509" alt="MIT licence"></a>
+</p>
 
-**[Download BloodRawr for Linux](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz)**. Extract it and run `BloodRawr`. It needs 64-bit Linux from 2022 or
-later, such as Ubuntu 22.04 or Debian 12, and a Vulkan driver.
+![A mouth full of teeth eats RAR, 7z, ZIP, TAR and ISO files, asks for a password, looks inside an archive inside an archive, and extracts from the right-click menu](docs/cut.gif)
 
-**[Download BloodRawr for AI](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb)**. No window at all: it's an MCP
-server that lets Claude and other AI apps look inside archives without extracting them. [How to set it up](mcp/README.md).
+> It's the archive manager you'll never pay for. You get a 40-day free trial, and you're on day eleven thousand and something.
+> There's a button to buy a licence. Go on. See what happens.
 
-Written in [Blood](https://github.com/anomalyco/blood) with a native window drawn on your graphics card. No installer, no account,
-no Electron.
+## What it does
 
 - **Opens** RAR, 7z, ZIP, TAR, ISO, CAB, DEB, LHA and CPIO, TARs squeezed with gz, xz, bz2 or Zstandard, and split archives.
-- **Browse** folders and archives in one window. Double-click to go in, Backspace to go up.
-- **Open a file** without extracting the archive. Double-click it. That works on an archive inside an archive too. Programs stay shut until you
-  extract them yourself.
-- **Extract** everything, just what you've picked, or several archives at once. Each goes in a new folder, so it
-  never overwrites anything.
-- **Add** files and folders to a new ZIP, or drag them in.
-- **Right-click** any file in Explorer to extract it or zip it up. Press **Add to Windows** in the app to switch that on, or off again.
-- **Passwords** work on RAR, 7z and ZIP, even when the file names are hidden too. It asks once, and forgets it when you close the archive.
-- **Lock your own** ZIPs with a password, using AES-256.
-- **Test** an archive for damage before you blame it.
-- **Buy a licence.** Go on. See what happens.
+- **Passwords** work on RAR, 7z and ZIP, old and new, even when the file names are hidden too. It asks once, and forgets it
+  when you close the archive.
+- **Opens a file without extracting.** Double-click it. That works on an archive inside an archive too.
+- **Right-click** in Windows to open, extract here, extract to a folder, zip, or zip with a password. Press **Add to Windows** in the app
+  to switch that on, or off again.
+- **Makes ZIPs**, locked with AES-256 if you like.
+- **Extracts** several archives at once. Each goes in a new folder, so it never overwrites anything.
+- **Tests** an archive for damage before you blame it, and **updates itself** when you press the arrow.
 
-## What opens what
+| It asks nicely | It judges you |
+| --- | --- |
+| ![What's the password? In a big red window with two bored eyes](docs/lock.png) | ![Day 11,579 of your 40-day free trial. You're bleeding us dry](docs/popup.png) |
 
-| | The app | BloodRawr for AI |
-| --- | --- | --- |
-| RAR, 7z, ZIP, TAR, split archives | Yes | Yes |
-| ISO, CAB, DEB, LHA, CPIO, TAR.ZST | Yes | Yes |
-| Single squeezed files, such as `.gz` and `.zst` | No | Yes |
-| ZIPs with a password | Yes, it asks | Yes, if you give it the password |
-| RARs and 7z files with a password | Yes, it asks | Yes, if you give it the password |
-| Search inside archives, and archives inside those | You can open those, not search them | Yes |
-| Extract files | Yes | No, it only reads |
-| Make ZIPs, with or without a password | Yes | No |
-
-| Dark | Light |
+| Lights off | Lights on |
 | --- | --- |
 | ![Picking two photos out of a ZIP](docs/dark.png) | ![Browsing a folder with the lights on](docs/light.png) |
 
-![It asks for the password, in the middle of a big red window with two bored eyes](docs/lock.png)
+## Get it
 
-## How it works
+| | |
+| --- | --- |
+| **Windows 10 and 11** | Run [`BloodRawr.exe`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe). That's the whole thing. There's nothing to install. |
+| **Linux**, 64-bit, from 2022 or later | Extract [`BloodRawr-linux.tar.xz`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz) and run `BloodRawr`. It needs a Vulkan driver. |
+| **Claude and other AI apps** | [`BloodRawr-MCP.mcpb`](https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb). [How to set it up](mcp/README.md). |
 
-The window and everything in it is Blood, more than half of the finished file. Reading and making archives is done by
-[libarchive](https://libarchive.org), a C library, on its own thread, so the window never freezes and Escape stops any job. A little
-C connects them and adds what Blood doesn't have yet, such as drag and drop, local time and a file picker on Linux.
+It isn't signed yet. Windows may say it "protected your PC": choose **More info**, then **Run anyway**, if you're happy to.
 
-Names inside an archive can't climb out of the folder you extract to. Links are left out, and it tells you when it
-does that. Files from a downloaded archive keep Windows' "this came from the internet" mark.
+## Let your AI look inside
 
-## What the app doesn't do
+There's one with no window at all: an MCP server, so you can ask "which of these backups has my CV in it?" and your AI goes and finds out.
+It searches inside archives, and archives inside those, without extracting any of them. It only reads, and it never goes online.
+
+## Next to WinRAR
+
+| | BloodRawr | WinRAR |
+| --- | --- | --- |
+| Download for Windows | 2.0 MB | [3.7 MB](https://www.rarlab.com/download.htm) |
+| Price | Free | 40-day trial, then a licence |
+| Open source | Yes | No |
+| On Linux | A proper window | Command line only |
+| Lets an AI search your archives | Yes | No |
+| Opens locked RAR, 7z and ZIP | Yes | Yes |
+| Makes ZIPs, with or without a password | Yes | Yes |
+| Makes RAR files | No. Only they're allowed to | Yes |
+| Repairs broken archives | No | Yes |
+| Opens ARJ and UUE | No | Yes |
+| Teeth | 38 | 0 |
+
+## It's careful
+
+- **Nothing climbs out.** Names inside an archive can't leave the folder you extract to. Links are left out, and it says when it does that.
+- **Programs stay shut.** Double-clicking one inside an archive won't run it. You have to extract it first.
+- **Windows still knows.** Files from a downloaded archive keep the "this came from the internet" mark.
+- **Passwords are never written down.**
+- **It's offline until you press the update arrow.** After that it asks GitHub once a day whether there's a newer version. Nothing about you
+  or your files is sent.
+
+Before 2.0 came out it was fed about 590,000 deliberately broken archives, without a crash.
+
+<details>
+<summary><b>How it works</b></summary>
+
+The window and everything in it is [Blood](https://github.com/anomalyco/blood), drawn on your graphics card. There's no Electron. Reading and
+making archives is done by [libarchive](https://libarchive.org), a C library, on its own thread, so the window never freezes and Escape stops
+any job. A little C connects them, takes the locks off RAR and 7z files, and adds what Blood doesn't have yet, such as drag and drop.
+
+</details>
+
+<details>
+<summary><b>What it doesn't do</b></summary>
 
 - Make RAR files, which only WinRAR is allowed to, or repair broken ones.
 - Hide the names in a ZIP. The password locks what's in the files, but anyone can see what they're called.
 - Open RARs from the 90s that have a password.
-- Go online, until you press the update arrow. After that it also asks GitHub once a day whether there's a newer version. Nothing about you or your files is sent.
-- Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
+- Open single squeezed files such as `.gz`. The one for AI does.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.
-- On Linux, open old LHA files with Japanese names.
+- Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
+- Open old LHA files with Japanese names, on Linux.
 
-## Thanks
+It has been tested on Windows 10 and Windows Server 2025, and on Linux with a virtual screen, under X11 and Wayland. It hasn't met a real
+Linux desktop yet. If it works on yours, or doesn't, [tell me](https://github.com/Ennyw/bloodrawr/issues/new).
 
-[M2AF](https://github.com/M2AF) for the right-click menu and getting it to build on Windows, and [sephirothteo](https://github.com/sephirothteo) for
-making similar names extract properly.
+</details>
 
-## Build it
+<details>
+<summary><b>Build it</b></summary>
 
 You need [Blood](https://github.com/anomalyco/blood) 0.0.30. On Windows, get its
 [Windows tools](https://github.com/anomalyco/blood/blob/dev/docs/windows-bootstrap.md) too.
 
-```powershell
+```sh
 blood test
-blood build bloodrawr.main --release --opt z -o BloodRawr.exe
+blood build bloodrawr.main --release --opt z -o BloodRawr
 ```
 
 On Linux you need Clang 19, [wgpu-native](https://github.com/gfx-rs/wgpu-native) 29 and the packages listed in
 [Blood's guide](https://github.com/anomalyco/blood/blob/dev/pkg/ui/README.md). [The workflow](.github/workflows/build.yml) is how the released
-ones are made, step by step.
+ones are made, step by step. On Windows, name it `BloodRawr.exe`.
 
-It has been tested on Windows 10 and Windows Server 2025, and on Linux with a virtual screen, under X11 and Wayland. It hasn't met a real Linux
-desktop yet. If it works on yours, or on Windows 11, or doesn't, open an issue.
+</details>
+
+## Thanks
+
+[M2AF](https://github.com/M2AF) for the right-click menu and getting it to build on Windows, and
+[sephirothteo](https://github.com/sephirothteo) for making similar names extract properly.
+
+If it got rid of a nag screen for you, a star helps other people find it. If WinRAR's nag screen was the best part of your day, this has one too.
 
 ## Licence
 
