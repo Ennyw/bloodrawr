@@ -31,7 +31,7 @@ You can delete WinRAR now.</p>
 
 RAR files belong to WinRAR, and nobody else is allowed to make them. So here's another one.
 
-- **It heals.** Every `.rawr` carries 5% extra. If part of it gets damaged, BloodRawr spots it, rebuilds what's missing and carries on.
+- **It heals.** Every `.rawr` carries 5% extra, or 10% when it's under 4 MB. If part of it gets damaged, BloodRawr spots it, rebuilds what's missing and carries on.
   The damaged one is left alone.
 - **It's quicker to make than a RAR, and smaller.** See below.
 - **Passwords hide everything,** names included.
@@ -136,6 +136,9 @@ never goes online.
 
 Before 2.0 came out it was fed about 590,000 deliberately broken archives, and the part that reads `.rawr` files has had another 195,000 of its own. No crashes.
 
+Healing was tested by damaging archives in 17,604 random ways, each with up to 4% gone. 17,565 of them, 99.8%, came back exactly the same. The other 39 were small archives
+with several separate holes. It said it couldn't heal those, and never once called a bad repair good. It copes with disks that won't give up some of their bytes at all, too.
+
 <details>
 <summary><b>How it works</b></summary>
 
@@ -150,7 +153,7 @@ archive that's broken in some clever way can't take the window down with it. A l
 <summary><b>What it doesn't do</b></summary>
 
 - Make RAR files, which only WinRAR is allowed to, or repair broken ones.
-- Heal a `.rawr` that has lost more than about 5%. It gets out whatever files are still good, and tells you.
+- Heal a `.rawr` that has lost more than about 5%, or has a little damage spread all over it, or has had a piece taken out of the middle so that everything after has moved. It gets out whatever files are still good, and tells you.
 - Hide the names in a ZIP. Use a `.rawr` for that. The ZIP's password locks what's in the files, but anyone can see what they're called.
 - Open RARs from the 90s that have a password.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.

@@ -123,6 +123,7 @@ jobs:
           blood build bloodrawr.main --release --opt s --lto full -o BloodRawr
           RAWR_ENGINE="$PWD/BloodRawr" blood test
           python3 .github/agree.py ./BloodRawr
+          clang-19 -shared -fPIC -o dying.so .github/dying.c -ldl && python3 .github/dying.py ./BloodRawr ./dying.so
           strip BloodRawr
           (cd mcp && blood test && blood build rawrmcp.main --release --opt z -o ../bloodrawr-mcp)
           strip bloodrawr-mcp; ldd bloodrawr-mcp

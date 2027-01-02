@@ -1,7 +1,7 @@
 /// BloodRawr: a small archive manager with a very long trial.
 Package {
     name: "bloodrawr"
-    version: "3.0.0"
+    version: "3.0.1"
     entry: "bloodrawr.main"
     // No `.Net`: nothing in the Blood can go online. `.Fs` and the rest are for making and mending `.rawr` files. The one thing that does is the update arrow, in `native/win.c`.
     caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio]

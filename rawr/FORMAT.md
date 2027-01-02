@@ -41,7 +41,7 @@ Put the front and the back through this, each on its own, leaving out the gap:
 Dealing them out like that means one long scratch takes a little from every hand, rather than a lot from one.
 
 A writer picks `slice` and `spares`. Readers take them from the file. BloodRawr starts at 64 bytes and doubles it while it's under 1024 and there'd be more
-than 64 slices, then while it's under 1 MB and there'd be more than 16,384. It has enough spares for 5% of a hand.
+than 64 slices, then while it's under 1 MB and there'd be more than 16,384. It has enough spares for 5% of a hand, or for 10% and at least 4 when the front and back come to under 4 MB.
 
 ## Working out a spare
 

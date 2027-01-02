@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "bloodrawr",
   "display_name": "BloodRawr",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Lets Claude look inside RAR, 7z, ZIP and other archives without extracting them, and make ones that repair themselves.",
   "long_description": "Ask what's in an archive, read one file out of it, or search every archive in a folder, including archives inside archives. Or have a folder packed into a .rawr, an archive that can repair itself. It never changes, overwrites or deletes your files, and sends nothing anywhere. No trial popup.",
   "author": { "name": "Ennyw", "url": "https://github.com/Ennyw" },

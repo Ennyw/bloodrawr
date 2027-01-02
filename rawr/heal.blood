@@ -27,7 +27,9 @@ pub fn Shape.of(front: u64, back: u64, percent: u64) -> Shape {
     while slice < 1048576 && all / slice > 16384 { slice = slice * 2 }
     let s = Shape { front: front, back: back, slice: slice, spares: SPARES }
     let hand = up(s.count(), s.hands())
-    Shape { spares: std.num.clamp(up(hand * percent, 100), 2, SPARES), ..s }
+    // Small ones get double. It costs next to nothing, and with so few slices it doesn't take many holes to run out of spares.
+    let (share, least) = if all < 4194304 && percent > 0 { (percent * 2, 4u64) } else { (percent, 2u64) }
+    Shape { spares: std.num.clamp(up(hand * share, 100), least, SPARES), ..s }
 }
 priv fn Shape.fronts(s: Shape) -> u64 { up(s.front, s.slice) }
 pub fn Shape.count(s: Shape) -> u64 { s.fronts() + up(s.back, s.slice) }
@@ -129,12 +131,32 @@ priv fn read_head(h: [u8], mark: [u8]) -> Option<(Shape, u64, u32)> {
 
 struct Hand { checks: Vec<u32>, spares: Vec<u8> }
 
-/// Reads `want` bytes from `at`, with noughts for whatever isn't there.
+/// Reads `want` bytes from `at`, with noughts for whatever isn't there. A dying disk won't give up some of its bytes at all, so
+/// those are noughts too: as far as healing goes, they're as lost as any others.
 priv fn read_slice(fd: std.os.Fd, at: u64, want: u64, size: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
     into.clear()
     while into.len() < want {
-        let got = std.sys.Fs.read_at(fd, at + into.len(), want - into.len(), mut into)?
-        if got == 0 { break }
+        let had = into.len()
+        let got: Option<u64> = try { Option.Some(std.sys.Fs.read_at(fd, at + had, want - had, mut into)?) } catch { _ => .None }
+        if got is .Some(n) { if n == 0 { break }; continue }
+        // Everything up to the next 4 KB, which is how disks see it, goes a bit at a time.
+        into.resize(had, 0)
+        let piece = std.num.min(4096 - (at + had) % 4096, want - had)
+        if want - had > piece {
+            let one: Option<u64> = try { Option.Some(std.sys.Fs.read_at(fd, at + had, piece, mut into)?) } catch { _ => .None }
+            if one is .Some(n) { if n == 0 { break }; continue }
+            into.resize(had, 0)
+        }
+        into.resize(had + piece, 0)
+    }
+    into.resize(size, 0)
+}
+
+/// The same, for when it has to be right: a file that's just been made, whose spares are about to be worked out.
+priv fn read_sure(fd: std.os.Fd, at: u64, want: u64, size: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    while into.len() < want {
+        if std.sys.Fs.read_at(fd, at + into.len(), want - into.len(), mut into)? == 0 { fail std.sys.IoError { kind: .Invalid, path: "" } }
     }
     into.resize(size, 0)
 }
@@ -149,7 +171,7 @@ priv fn deal(path: str, s: Shape, hand: u64, words: [u64]) -> Hand needs { std.s
     let i = hand
     while i < s.count() {
         let (at, n) = s.spot(i)
-        read_slice(fd, at, n, s.slice, mut room)?
+        read_sure(fd, at, n, s.slice, mut room)?
         checks.push(std.hash.crc32(room.view_of()))
         let k = i / s.hands() * 256
         mix(mut sums, words[k..k + 256], room.view_of())

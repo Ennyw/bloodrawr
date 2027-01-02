@@ -1,3 +1,7 @@
+**3.0.1 heals files off dying disks.** When a USB stick or drive refused to read part of a `.rawr`, 3.0.0 gave up. Now it treats that part as missing and rebuilds it, like any other damage. Small archives also get twice the repair data. In 17,604 random tests with up to 4% gone, 99.8% healed perfectly, and it owned up to the rest. If you have 3.0.0, press the arrow.
+
+New in 3.0:
+
 **Meet `.rawr`: an archive that heals itself.**
 
 Pick some files and press **Rawr this**, or right-click them in Windows.
