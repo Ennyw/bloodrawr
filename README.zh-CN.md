@@ -18,6 +18,8 @@
 
 ![压缩包被崩掉一块，然后自己修好](docs/heal.gif)
 
+<p align="center"><a href="https://ennyw.github.io/bloodrawr/"><b>去网站亲自咬一口（英文）</b></a></p>
+
 ## 认识一下 .rawr
 
 RAR 格式归 WinRAR 所有，别人不许制作。所以我们做了一个新的。

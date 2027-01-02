@@ -23,6 +23,8 @@ You can delete WinRAR now.</p>
 
 ![A chunk breaks out of an archive, and it puts itself back together](docs/heal.gif)
 
+<p align="center"><a href="https://ennyw.github.io/bloodrawr/"><b>Bite one yourself on the website</b></a></p>
+
 > It's the archive manager you'll never pay for. You get a 40-day free trial, and you're on day eleven thousand and something.
 > It reminds you once a week.
 > There's a button to buy a licence. Go on. See what happens.
