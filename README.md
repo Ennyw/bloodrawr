@@ -9,21 +9,19 @@ Opens RAR, 7z, ZIP and the rest. Makes <code>.rawr</code> files, which repair th
 You can delete WinRAR now.</p>
 
 <p align="center">
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/Download-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Windows"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/Download-Linux-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for Linux"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/Download-For_your_AI-A30C1B?style=for-the-badge&labelColor=620510" alt="Download for your AI"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/Download_for_Windows-C4162A?style=for-the-badge" alt="Download for Windows"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/Linux-30363D?style=for-the-badge" alt="Download for Linux"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/For_your_AI-30363D?style=for-the-badge" alt="Download for your AI"></a>
 </p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/size-2.6_MB-A30C1B?labelColor=2b0509" alt="2.6 MB">
-<img src="https://img.shields.io/badge/free_trial-day_eleven_thousand_and_something-A30C1B?labelColor=2b0509" alt="Free trial: day eleven thousand and something">
-<a href="https://github.com/Ennyw/bloodrawr/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ennyw/bloodrawr/build.yml?branch=main&label=tests&labelColor=2b0509&color=A30C1B" alt="Tests"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-A30C1B?labelColor=2b0509" alt="MIT licence"></a>
-<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-A30C1B?labelColor=2b0509" alt="Written in Blood"></a>
-<a href="https://ngmisl.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Awesome-Blood-A30C1B?labelColor=2b0509" alt="Awesome Blood"></a>
+<img src="https://img.shields.io/badge/size-2.6_MB-30363D?style=flat-square&labelColor=21262D" alt="2.6 MB">
+<a href="https://github.com/Ennyw/bloodrawr/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ennyw/bloodrawr/build.yml?branch=main&label=tests&style=flat-square&labelColor=21262D&color=30363D" alt="Tests"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-30363D?style=flat-square&labelColor=21262D" alt="MIT licence"></a>
+<a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-C4162A?style=flat-square&labelColor=21262D" alt="Written in Blood"></a>
 </p>
 
-![A mouth full of teeth eats RAR, 7z, ZIP, TAR and ISO files, asks for a password, looks inside an archive inside an archive, and extracts from the right-click menu](docs/cut.gif)
+![A chunk breaks out of an archive, and it puts itself back together](docs/heal.gif)
 
 > It's the archive manager you'll never pay for. You get a 40-day free trial, and you're on day eleven thousand and something.
 > It reminds you once a week.
@@ -185,6 +183,8 @@ ones are made, step by step. On Windows, name it `BloodRawr.exe`.
 
 [M2AF](https://github.com/M2AF) for the right-click menu and getting it to build on Windows, and
 [sephirothteo](https://github.com/sephirothteo) for making similar names extract properly.
+
+There's more like this in [Awesome Blood](https://ngmisl.github.io/awesome-blood/).
 
 If it got rid of a nag screen for you, a star helps other people find it. If WinRAR's nag screen was the best part of your day, this has one too.
 

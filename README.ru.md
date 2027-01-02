@@ -9,14 +9,14 @@
 WinRAR можно удалять.</p>
 
 <p align="center">
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Windows"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-Linux-A30C1B?style=for-the-badge&labelColor=620510" alt="Linux"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-AI-A30C1B?style=for-the-badge&labelColor=620510" alt="AI"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D0%B4%D0%BB%D1%8F_Windows-C4162A?style=for-the-badge" alt="Скачать для Windows"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/Linux-30363D?style=for-the-badge" alt="Linux"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/%D0%94%D0%BB%D1%8F_%D0%98%D0%98-30363D?style=for-the-badge" alt="Для ИИ"></a>
 </p>
 
 > Интерфейс программы пока только на английском. Русский в планах.
 
-![Зубастый рот поедает архивы всех видов](docs/cut.gif)
+![От архива откалывается кусок, и архив восстанавливает себя](docs/heal.gif)
 
 ## Знакомьтесь: .rawr
 

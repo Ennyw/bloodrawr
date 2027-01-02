@@ -9,14 +9,14 @@
 现在你可以删掉 WinRAR 了。</p>
 
 <p align="center">
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows-A30C1B?style=for-the-badge&labelColor=620510" alt="Windows"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Linux-A30C1B?style=for-the-badge&labelColor=620510" alt="Linux"></a>
-<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-AI-A30C1B?style=for-the-badge&labelColor=620510" alt="AI"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr.exe"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-C4162A?style=for-the-badge" alt="下载 Windows 版"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-linux.tar.xz"><img src="https://img.shields.io/badge/Linux-30363D?style=for-the-badge" alt="Linux"></a>
+<a href="https://github.com/Ennyw/bloodrawr/releases/latest/download/BloodRawr-MCP.mcpb"><img src="https://img.shields.io/badge/AI-30363D?style=for-the-badge" alt="AI"></a>
 </p>
 
 > 软件界面目前只有英文，中文界面正在计划中。
 
-![一张长满牙齿的嘴正在吃各种压缩包](docs/cut.gif)
+![压缩包被崩掉一块，然后自己修好](docs/heal.gif)
 
 ## 认识一下 .rawr
 
