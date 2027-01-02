@@ -37,7 +37,12 @@
 # endif
 #endif
 
-#ifdef ARCHIVE_HMAC_USE_Apple_CommonCrypto
+// BloodRawr: its own small SHA-1, for the MCP server.
+#if defined(RAWR_CRYPTO)
+#include "crypto.h"
+typedef rawr_hmac archive_hmac_sha1_ctx;
+
+#elif defined(ARCHIVE_HMAC_USE_Apple_CommonCrypto)
 #include <CommonCrypto/CommonHMAC.h>
 
 typedef	CCHmacContext archive_hmac_sha1_ctx;

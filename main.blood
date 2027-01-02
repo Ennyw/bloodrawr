@@ -17,10 +17,14 @@ pub enum Msg {
     Slide { permille: u64, page: u64 }
     Sort { by: Column }
     Find { text: str }
-    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu
+    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu, Unlock, Update
+    Secret { text: str }
 }
 
-pub enum Sheet { None, Nag, Info }
+/// A job that needs a password before it can go on.
+pub struct Lock { pub path: str, pub wanted: Vec<str> = [], pub poke: bool = false, pub wrong: bool = false }
+
+pub enum Sheet { None, Nag, Info, Lock }
 
 /// What the engine is busy with.
 pub enum Job {
@@ -76,11 +80,21 @@ pub struct App {
     pub beside: bool = false
     /// Whether it's in that menu: 0 no, 1 yes, 2 there isn't one.
     pub menu: u32 = 2
+    /// New versions: 0 nothing to say, 1 busy, 2 this is the newest, 3 there's a newer one, 4 it's been swapped in, 5 trouble.
+    pub update: u32 = 0
+    pub newest: str = ""
+    /// Whether somebody is waiting to hear, rather than it having looked by itself.
+    pub asked: bool = false
+    /// Goes, so the new one can take over.
+    pub leave: bool = false
     /// Whether a tick is on its way.
     pub ticking: bool = false
     /// Holds the jaws still for a picture, 0 open to 1 shut.
     pub bite: Option<f32> = .None
     pub stopping: bool = false
+    /// What the engine was last asked to get into, in case it's locked, and the password being typed.
+    pub lock: Option<Lock> = .None
+    pub typed: str = ""
     /// Archives still to unpack after this one, and how many have been.
     pub left: Vec<str> = []
     pub through: u64 = 0
@@ -304,6 +318,7 @@ const WHICH: str = "Pick an archive first. That's sort of the point."
 /// new folder. True while there's waiting to do.
 pub fn unpack(mut s: App) -> bool needs { Native } {
     if busy(s) { return false }
+    forget(mut s)
     s.through = 0
     s.left = []
     if s.open is .Some(o) {
@@ -317,7 +332,33 @@ pub fn unpack(mut s: App) -> bool needs { Native } {
     unpack_one(mut s, all[0], [])
 }
 
+/// Passwords aren't kept any longer than the job they're for.
+priv fn forget(mut s: App) needs { Native } {
+    s.lock = .None
+    s.typed = ""
+    Native.secret(std.bytes.of_str(""), size_of(""))
+}
+
+/// Has another go at a locked job, with the password that was typed.
+priv fn unlock(mut s: App) -> bool needs { Native } {
+    let .Some(k) = s.lock else { return false }
+    if s.typed == "" || busy(s) { return false }
+    let path = k.path.clone()
+    let wanted = k.wanted.clone()
+    let poke = k.poke
+    Native.secret(std.bytes.of_str(s.typed), size_of(s.typed))
+    s.sheet = .None
+    if poke { test_one(mut s, path) } else { unpack_one(mut s, path, wanted) }
+}
+
+priv fn test_one(mut s: App, path: str) -> bool needs { Native } {
+    s.lock = .Some(Lock { path: path.clone(), poke: true })
+    let going = start(.Test, path, "", [])
+    begin(mut s, going, .Check, "Poking it...")
+}
+
 priv fn unpack_one(mut s: App, path: str, wanted: Vec<str>) -> bool needs { Native } {
+    s.lock = .Some(Lock { path: path.clone(), wanted: wanted.clone() })
     let into = if s.beside { folder_of(path) } else { free_path(folder_of(path), stem_of(leaf(path)), "") }
     let going = start(.Extract, path, into, wanted)
     begin(mut s, going, .Unpack { into: into }, if s.left.is_empty() { "Draining it..." } else { "Draining it, ${s.left.len()} to go..." })
@@ -332,8 +373,8 @@ pub fn check(mut s: App) -> bool needs { Native } {
         if all.len() != 1 { complain(mut s, WHICH); return false }
         path = all[0].clone()
     }
-    let going = start(.Test, path, "", [])
-    begin(mut s, going, .Check, "Poking it...")
+    forget(mut s)
+    test_one(mut s, path)
 }
 
 const FINE: str = "Nothing wrong with it. Healthier than your payment history."
@@ -346,7 +387,17 @@ pub fn step(mut s: App) -> bool needs { Native } {
     if now == 0 { return true }
     let job = std.mem.replace(mut s.job, .Idle)
     if now != 1 {
+        // A locked ZIP waits for its password, and so does everything after it.
+        if now == 2 && locked(complaint()) && s.lock is .Some(k) && ending(k.path) == ".zip" {
+            let wrong = s.typed != ""
+            s.lock = .Some(Lock { path: k.path.clone(), wanted: k.wanted.clone(), poke: k.poke, wrong: wrong })
+            s.typed = ""
+            s.sheet = .Lock
+            complain(mut s, if wrong { "Still locked." } else { "It's locked." })
+            return false
+        }
         s.left = []
+        forget(mut s)
         let made = if job is .Unpack { into } && at_path(into) == 2 { into.clone() } else { "" }
         if job is .Peek { path, .. } && s.open.is_none() && s.dir != folder_of(path) { go(mut s, folder_of(path)) } else if s.open.is_none() { refresh(mut s) }
         if now == 3 {
@@ -364,7 +415,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
             fresh(mut s)
             if facts { s.sheet = .Info }
         }
-        .Check => { say(mut s, FINE); s.gulp = 12 }
+        .Check => { forget(mut s); say(mut s, FINE); s.gulp = 12 }
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
         .Unpack { into } => {
             s.through += 1
@@ -380,6 +431,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
 
 /// Shows what was made, and picks it out in the list when it's there.
 priv fn finished(mut s: App, note: str, made: str) needs { Native } {
+    forget(mut s)
     if s.open.is_none() {
         refresh(mut s)
         for i in 0..s.rows.len() { if s.rows[i].path == made { s.picked[i] = true; s.cursor = i } }
@@ -428,10 +480,42 @@ priv fn clear(mut s: App) { s.picked = Vec.filled<bool>(s.rows.len(), false) }
 /// Deals with something from the window. True when it should tick again in a moment.
 pub fn on(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
     if msg is .Step { s.ticking = false }
-    let more = act(mut s, move msg) || s.gulp > 0
+    let more = act(mut s, move msg) || s.gulp > 0 || s.update == 1
     if !more || s.ticking { return false }
     s.ticking = true
     true
+}
+
+pub const VERSION: str = "2.0.0"
+
+/// The update arrow: looks, then fetches, then starts the new one.
+priv fn renew(mut s: App) needs { Native } {
+    if s.update == 1 { return }
+    if s.update == 4 { Native.restart(); s.leave = true; return }
+    s.asked = true
+    say(mut s, if s.update == 3 { "Fetching ${s.newest}..." } else { "Asking GitHub..." })
+    s.update = Native.update(if s.update == 3 { 2 } else { 1 }, std.bytes.of_str(VERSION), size_of(VERSION))
+    // On Linux that was the browser's job.
+    if s.update == 6 { s.update = 0; say(mut s, "The newest one's in your browser") }
+}
+
+/// What came of it.
+priv fn hear(mut s: App) needs { Native } {
+    s.update = Native.update(0, std.bytes.of_str(""), size_of(""))
+    if s.update == 1 { return }
+    if s.update == 3 {
+        let room = Vec.filled<u8>(24, 0)
+        let n = Native.newest(mut room.items.slice_mut(0, 24), std.ffi.CSize.from_u64(24))
+        s.newest = plain(room.view_of()[0..n])
+    }
+    let asked = std.mem.replace(mut s.asked, false)
+    if !asked || busy(s) { if s.update != 3 && s.update != 4 { s.update = 0 }; return }
+    match s.update {
+        2 => say(mut s, "You've got the newest one. Look at you")
+        3 => say(mut s, "${s.newest} is out. Press Update and I'll swap myself for it")
+        4 => say(mut s, "${s.newest} is in. Press Restart and I'll come back new")
+        _ => complain(mut s, "I couldn't get hold of GitHub. Try again in a bit.")
+    }
 }
 
 /// Whether it has done what it came for and can go. Trouble keeps it here, to say what went wrong.
@@ -537,19 +621,26 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         }
         .Step => {
             s.beat += 1
+            if s.update == 1 { hear(mut s) }
             if busy(s) { return step(mut s) }
             if s.gulp > 0 { s.gulp -= 1 }
         }
         .Stop => if busy(s) { Native.stop(); s.stopping = true; say(mut s, "Stopping...") }
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
-        .Close => s.sheet = .None
+        .Close => {
+            if s.sheet is .Lock { s.left = []; forget(mut s); say(mut s, "Stopped. Fine, it can keep its secrets.") }
+            s.sheet = .None
+        }
+        .Update => if !busy(s) { renew(mut s) }
+        .Secret { text } => s.typed = text
+        .Unlock => return unlock(mut s)
         .Menu => {
             s.menu = Native.menu(if s.menu == 1 { 0 } else { 1 })
-            say(mut s, if s.menu == 1 { "Right-click any file in Windows and I'll be there" } else { "I've left the right-click menu" })
+            say(mut s, if s.menu == 1 { "Right-click any file and I'll be there. To double-click archives, pick me under Open with" } else { "I've packed my things and left Windows" })
         }
         .Trial => { s.refused = false; s.joke += 1; s.sheet = .Nag }
-        .Escape => if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
+        .Escape => if s.sheet is .Lock { return act(mut s, .Close) } else if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
     }
     false
 }
@@ -576,6 +667,10 @@ pub extern service Native {
     fn choose(@ptr dir: [u8], n: std.ffi.CSize) = "blood_rawr_choose";
     fn show(@ptr path: [u8], n: std.ffi.CSize) = "blood_rawr_show";
     fn drives() -> u32 = "blood_rawr_drives";
+    fn secret(@ptr text: [u8], n: std.ffi.CSize) = "blood_rawr_secret";
+    fn update(want: u32, @ptr version: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_update";
+    fn newest(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_newest";
+    fn restart() = "blood_rawr_restart";
     fn menu(want: u32) -> u32 = "blood_rawr_menu";
     fn gather(@ptr text: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_gather";
     fn zone(unix_seconds: i64) -> i64 = "blood_rawr_zone";
@@ -607,6 +702,8 @@ priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
     if after(args, "--pick") is .Some(list) {
         for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
     }
+    if args.contains("--lock") { s.lock = .Some(Lock { path: at.clone() }); s.sheet = .Lock }
+    if args.contains("--newer") { s.update = 3; s.newest = "2.1" }
     if args.contains("--menu") { s.menu = 0 }
     if after(args, "--bite") is .Some(b) { s.bite = .Some((str.parse_u64(b) ?? 0).to_f32() / 100.0) }
     if after(args, "--beat") is .Some(b) { s.beat = str.parse_u64(b) ?? 0 }
@@ -636,13 +733,13 @@ pub fn main() -> u8 {
             s.quick = true
             s.sheet = .None
             given = ""
-        } else if pose(mut s, args) { given = "\n" }
+        } else if pose(mut s, args) { given = "\n" } else { s.update = Native.update(3, std.bytes.of_str(VERSION), size_of(VERSION)) }
         s.menu = if s.menu == 2 { Native.menu(2) } else { s.menu }
         Native.start(std.bytes.of_str(given), size_of(given))
         let (w, h) = if errand != "" { (640.0f32, 480.0f32) } else { (1000.0f32, 700.0f32) }
         let code = ui.app.run("BloodRawr", w, h, move s, draw) { mut s, move msg, mut cmds =>
             if on(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
-            if finished_errand(s) { cmds.quit() }
+            if finished_errand(s) || s.leave { cmds.quit() }
         }
         // Closing the window stops a job, and gives it a moment to tidy up.
         Native.stop()

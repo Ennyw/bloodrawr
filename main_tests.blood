@@ -312,3 +312,48 @@ test "jobs from the right-click menu" {
         assert s.trouble && !finished_errand(s) && at_path("$home/notes.txt") == 1
     }
 }
+
+/// Two locked ZIPs holding `day/a.txt`, the password being `rawr`: one the old way, one with AES.
+const OLD: str = "504b03040a0000000000045f225e000000000000000000000000040000006461792f504b03040a0009000000045f225e2ccbc299180000000c000000090000006461792f612e7478748e24b2f421d97cc046ee2de119943e314909e46cb884618f504b07082ccbc299180000000c000000504b01021e030a0000000000045f225e000000000000000000000000040000000000000000001000ed41000000006461792f504b01021e030a0009000000045f225e2ccbc299180000000c000000090000000000000001000000a481220000006461792f612e747874504b0506000000000200020069000000710000000000"
+const AES: str = "504b0304140001006300035f225e000000001e0000000000000004000b006461792f0199070002004145030800b9feff5a13c10294820fa2c95af52892832e1520cc79a0c0734f3e3afc7b504b0304140001006300035f225e000000002a0000000c00000009000b006461792f612e74787401990700020041450308003e9b3d4e32bcc64aadcfb15bca3100754fe913828b0385b5e844e73a024997c24e5cd30c8d490a592447504b01021403140001006300035f225e000000001e0000000000000004000b000000000000001000fd41000000006461792f0199070002004145030800504b01021403140001006300035f225e000000002a0000000c00000009000b00000000000000000080014b0000006461792f612e7478740199070002004145030800504b050600000000020002007f000000a70000000000"
+priv fn nibble(c: u8) -> u8 { if c >= 97 { c - 87 } else { c - 48 } }
+priv fn unhex(text: str) -> Vec<u8> { [nibble(text.byte(i * 2)) * 16 + nibble(text.byte(i * 2 + 1)) for i in 0..text.len() / 2] }
+
+test "locked ZIPs ask, and only open for the right word" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        for name in ["old.zip", "aes.zip"] {
+            std.sys.Fs.write("$home/$name", unhex(if name == "old.zip" { OLD } else { AES }))?
+            let folder = stem_of(name)
+            let s = new_app()
+            // What's inside isn't a secret, only what's in the files.
+            let more = load(mut s, "$home/$name", false)
+            run(mut s, more)
+            assert s.open.is_some() && row_of(s, "day") == 1
+            more = check(mut s)
+            run(mut s, more)
+            assert s.sheet is .Lock
+            let _ = act(mut s, .Escape)
+            assert s.sheet is .None && s.lock is .None && !s.trouble
+
+            go(mut s, home)
+            s.picked[row_of(s, name)] = true
+            more = unpack(mut s)
+            run(mut s, more)
+            assert s.sheet is .Lock && at_path("$home/$folder") == 0
+            s.typed = "roar"
+            more = act(mut s, .Unlock)
+            run(mut s, more)
+            assert s.sheet is .Lock && s.typed == "" && at_path("$home/$folder") == 0
+            assert match s.lock { .Some(k) => k.wrong, .None => false }
+            s.typed = "rawr"
+            more = act(mut s, .Unlock)
+            run(mut s, more)
+            assert s.sheet is .None && !s.trouble && s.status == "Extracted to $folder" && s.lock is .None
+            assert std.sys.Fs.read_text("$home/$folder/day/a.txt")? == "secret plans"
+        }
+    }
+}

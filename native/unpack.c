@@ -381,9 +381,17 @@ static int only_udf(const pc *p) {
     return files == 0 || (files == 1 && note);
 }
 
+// What the person typed to get into a ZIP. It's wiped as soon as it's done with, and goes nowhere else.
+static char *secret;
+void blood_rawr_secret(const uint8_t *text, size_t n) {
+    if (secret) { for (volatile char *p = secret; *p; p++) *p = 0; free(secret); secret = NULL; }
+    if (n) secret = copy(text, n);
+}
+
 // `all` gets the size of every volume together.
 static struct archive *open_archive(int64_t *all) {
     struct archive *a = archive_read_new();
+    if (secret) archive_read_add_passphrase(a, secret);
     archive_read_support_filter_gzip(a);
     archive_read_support_filter_bzip2(a);
     archive_read_support_filter_xz(a);
@@ -435,7 +443,7 @@ static int next(struct archive *a, struct archive_entry **e) {
     do r = archive_read_next_header(a, e); while (r == ARCHIVE_RETRY);
     if (r == ARCHIVE_EOF) return 0;
     if (r == ARCHIVE_OK || r == ARCHIVE_WARN) {
-        if (!archive_entry_is_encrypted(*e)) return 1;
+        if (!archive_entry_is_encrypted(*e) || job.kind == LIST || secret) return 1;
         blame("password", NULL);
         return -1;
     }
@@ -540,7 +548,30 @@ static int unpack(struct archive *a, struct archive_entry *e, const char *name, 
     return ok;
 }
 
+// Whether a ZIP is locked and `secret` doesn't open it. Asked before anything is written, so that being wrong leaves nothing behind.
+static int locked_out(void) {
+    size_t n = strlen(job.path);
+    if (n < 4 || job.path[n - 4] != '.' || (job.path[n - 3] | 32) != 'z' || (job.path[n - 2] | 32) != 'i' || (job.path[n - 1] | 32) != 'p') return 0;
+    int64_t all = 0;
+    struct archive *a = open_archive(&all);
+    struct archive_entry *e;
+    int out = 0;
+    if (!a) return 0;
+    while (!job.stop && archive_read_next_header(a, &e) >= ARCHIVE_WARN && !out) {
+        if (!archive_entry_is_encrypted(e) || archive_entry_filetype(e) == AE_IFDIR || archive_entry_size(e) == 0) continue;
+        const void *bytes;
+        size_t got;
+        la_int64_t at;
+        if (!secret) { blame("password", NULL); out = 1; }
+        else if (archive_read_data_block(a, &bytes, &got, &at) < ARCHIVE_WARN) { blame("incorrect passphrase", NULL); out = 1; }
+        else break;
+    }
+    archive_read_free(a);
+    return out;
+}
+
 static int read_job(void) {
+    if (job.kind != LIST && locked_out()) return 0;
     int64_t all;
     struct archive *a = open_archive(&all);
     if (!a) return 0;

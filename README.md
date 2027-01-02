@@ -24,6 +24,8 @@ graphics library. The Windows one used to fit on a floppy disk. Then people want
 - **Extract** everything, just what you've picked, or several archives at once. Each goes in a new folder, so it
   never overwrites anything.
 - **Add** files and folders to a new ZIP, or drag them in.
+- **Right-click** any file in Explorer to extract it or zip it up. Press **Add to Windows** in the app to switch that on, or off again.
+- **Locked ZIPs** open once you've typed the password, which it forgets straight after.
 - **Test** an archive for damage before you blame it.
 - **Buy a licence.** Go on. See what happens.
 
@@ -34,7 +36,7 @@ graphics library. The Windows one used to fit on a floppy disk. Then people want
 | RAR, 7z, ZIP, TAR, split archives | Yes | Yes |
 | ISO, CAB, DEB, LHA, CPIO, TAR.ZST | Yes | Yes |
 | Single squeezed files, such as `.gz` and `.zst` | No | Yes |
-| ZIPs with a password | No | Yes, if you give it the password |
+| ZIPs with a password | Yes, it asks | Yes, if you give it the password |
 | RARs and 7z files with a password | No | No |
 | Search inside archives, and archives inside those | No | Yes |
 | Extract files | Yes | No, it only reads |
@@ -42,7 +44,7 @@ graphics library. The Windows one used to fit on a floppy disk. Then people want
 
 | Dark | Light |
 | --- | --- |
-| ![Picking two photos out of a RAR](docs/dark.png) | ![Browsing a folder in light mode](docs/light.png) |
+| ![Picking two photos out of a ZIP](docs/dark.png) | ![Browsing a folder with the lights on](docs/light.png) |
 
 ## How it works
 
@@ -55,11 +57,16 @@ does that. Files from a downloaded archive keep Windows' "this came from the int
 
 ## What the app doesn't do
 
-- Open archives with passwords, make RAR files, or repair broken ones.
-- Add itself to the right-click menu in Explorer.
+- Open RARs and 7z files with a password, make RAR files, or repair broken ones.
+- Go online, until you press the update arrow. After that it also asks GitHub once a day whether there's a newer version. Nothing about you or your files is sent.
 - Drag and drop under Wayland on Linux. Use **Add**, or open files with it.
 - Open ISOs that are only UDF, such as the ones Windows comes on. Windows opens those itself if you double-click them.
 - On Linux, open old LHA files with Japanese names.
+
+## Thanks
+
+[M2AF](https://github.com/M2AF) for the right-click menu and getting it to build on Windows, and [sephirothteo](https://github.com/sephirothteo) for
+making similar names extract properly.
 
 ## Build it
 

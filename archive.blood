@@ -109,14 +109,18 @@ priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 /// Who to blame.
 pub fn boss() -> str { if std.os.windows() { "Windows" } else { "Linux" } }
 
+/// Whether the engine's complaint is about a password.
+pub fn locked(err: str) -> bool {
+    let low = lower(err[0..err.find("\n") ?? err.len()].clone())
+    low.contains("encrypt") || low.contains("passphrase") || low.contains("password") || low.contains("crypto")
+}
+
 /// Turns the engine's complaint into something worth reading. After a new line comes the file it's about.
 pub fn why(err: str) -> str {
     let cut = err.find("\n") ?? err.len()
     let low = lower(err[0..cut].clone())
     let who = if cut < err.len() { fit(leaf(err[cut + 1..err.len()].clone()), 40) } else { "" }
-    if low.contains("encrypt") || low.contains("passphrase") || low.contains("password") || low.contains("crypto") {
-        return "It's got a password. I don't do passwords."
-    }
+    if locked(err) { return "It's got a password, and I can only do those on ZIPs." }
     if low == "read" { return "${boss()} won't let me read $who, so nothing was zipped." }
     if low == "write" { return if who == "" { "${boss()} won't let me save it there." } else { "${boss()} won't let me write $who." } }
     if low == "mkdir" { return "${boss()} won't let me make a folder there." }

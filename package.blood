@@ -1,9 +1,9 @@
 /// BloodRawr: a small archive manager with a very long trial.
 Package {
     name: "bloodrawr"
-    version: "1.1.0"
+    version: "2.0.0"
     entry: "bloodrawr.main"
-    // No `.Net`: Blood refuses to build this if anything in it tries to go online.
+    // No `.Net`: nothing in the Blood can go online. The one thing that does is the update arrow, in `native/win.c`.
     caps: [.Clock, .Env]
     test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [
@@ -19,6 +19,7 @@ Package {
             // libarchive, xz, zlib, bzip2 and Zstandard: the parts that read archives and write ZIPs.
             c_sources: [
                 "native/unpack.c",
+                "native/crypto.c",
                 "native/vendor/archive/archive_read_support_filter_compress.c",
                 "native/vendor/archive/archive_read_support_filter_zstd.c",
                 "native/vendor/archive/archive_read_support_format_ar.c",
@@ -41,7 +42,6 @@ Package {
                 "native/vendor/archive/archive_blake2sp_ref.c",
                 "native/vendor/archive/archive_check_magic.c",
                 "native/vendor/archive/archive_crc32.c",
-                "native/vendor/archive/archive_cryptor.c",
                 "native/vendor/archive/archive_digest.c",
                 "native/vendor/archive/archive_entry.c",
                 "native/vendor/archive/archive_entry_link_resolver.c",
@@ -49,7 +49,6 @@ Package {
                 "native/vendor/archive/archive_entry_stat.c",
                 "native/vendor/archive/archive_entry_strmode.c",
                 "native/vendor/archive/archive_entry_xattr.c",
-                "native/vendor/archive/archive_hmac.c",
                 "native/vendor/archive/archive_options.c",
                 "native/vendor/archive/archive_pack_dev.c",
                 "native/vendor/archive/archive_pathmatch.c",
@@ -140,13 +139,13 @@ Package {
                 "native/vendor/z/trees.c",
                 "native/vendor/z/zutil.c",
             ]
-            include_dirs: ["native/zstd", "native/vendor", "native/vendor/archive", "native/vendor/z", "native/vendor/bz2", "native/vendor/lzma/common_top", "native/vendor/lzma/liblzma/api", "native/vendor/lzma/liblzma/common", "native/vendor/lzma/liblzma/check", "native/vendor/lzma/liblzma/lz", "native/vendor/lzma/liblzma/lzma", "native/vendor/lzma/liblzma/rangecoder", "native/vendor/lzma/liblzma/simple", "native/vendor/lzma/liblzma/delta"]
+            include_dirs: ["native", "native/zstd", "native/vendor", "native/vendor/archive", "native/vendor/z", "native/vendor/bz2", "native/vendor/lzma/common_top", "native/vendor/lzma/liblzma/api", "native/vendor/lzma/liblzma/common", "native/vendor/lzma/liblzma/check", "native/vendor/lzma/liblzma/lz", "native/vendor/lzma/liblzma/lzma", "native/vendor/lzma/liblzma/rangecoder", "native/vendor/lzma/liblzma/simple", "native/vendor/lzma/liblzma/delta"]
         }
-        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1"], ld_flags: ["-pthread"] }
+        linux: Link { c_sources: ["native/linux.c"], c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1", "-DRAWR_CRYPTO"], ld_flags: ["-pthread"] }
         windows: Link {
             c_sources: ["native/win.c"]
-            c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1"]
-            libs: ["shell32", "user32", "advapi32"]
+            c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1", "-DRAWR_CRYPTO"]
+            libs: ["shell32", "user32", "advapi32", "winhttp"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

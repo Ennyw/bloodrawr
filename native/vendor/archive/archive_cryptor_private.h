@@ -37,7 +37,14 @@
 # endif
 #endif
 
-#ifdef ARCHIVE_CRYPTOR_USE_Apple_CommonCrypto
+// BloodRawr: its own small AES, for the MCP server.
+#if defined(RAWR_CRYPTO)
+#include "crypto.h"
+#define AES_BLOCK_SIZE	16
+#define AES_MAX_KEY_SIZE 32
+typedef rawr_aes archive_crypto_ctx;
+
+#elif defined(ARCHIVE_CRYPTOR_USE_Apple_CommonCrypto)
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonKeyDerivation.h>
 #define AES_BLOCK_SIZE	16

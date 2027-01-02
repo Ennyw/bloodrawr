@@ -416,3 +416,15 @@ uint32_t blood_rawr_light(uint32_t want) {
 // Explorer's menu is a Windows thing. Here one program already gets every file at once, so there's nobody to wait for.
 uint32_t blood_rawr_menu(uint32_t want) { (void)want; return 2; }
 uint32_t blood_rawr_gather(const uint8_t *text, size_t len) { named = 1; blood_rawr_start(text, len); return 1; }
+
+// On Linux the browser does the going online: people get programs there in too many ways to go swapping them.
+uint32_t blood_rawr_update(uint32_t want, const uint8_t *version, size_t len) {
+    (void)version; (void)len;
+    if (want == 1 && !fork()) {
+        if (!fork()) { execlp("xdg-open", "xdg-open", "https://github.com/Ennyw/bloodrawr/releases/latest", (char *)NULL); _exit(1); }
+        _exit(0);
+    }
+    return want == 1 ? 6 : 0;
+}
+uint64_t blood_rawr_newest(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+void blood_rawr_restart(void) {}

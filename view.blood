@@ -115,6 +115,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             .None => {}
             .Nag => nag(s, mut v, wide, high)
             .Info => info(s, mut v, wide, high)
+            .Lock => ask(s, mut v, wide, high)
         }
     }
 }
@@ -188,8 +189,29 @@ priv fn bar(s: App, mut v: ui.View<Msg>, small: bool) {
             link(mut v, "Test", still, .Test)
             link(mut v, "Info", still, .Info)
             link(mut v, if s.dark { "Lights on" } else { "Lights off" }, false, .Theme)
-            if s.menu < 2 && !small { link(mut v, if s.menu == 1 { "Leave right-click menu" } else { "Add to right-click menu" }, still, .Menu) }
+            if s.menu < 2 && !small { link(mut v, if s.menu == 1 { "Remove from Windows" } else { "Add to Windows" }, still, .Menu) }
+            arrow(s, mut v)
         }
+    }
+}
+
+/// An arrow into a tray, for new versions. It gets a word and a light when there is one.
+priv fn arrow(s: App, mut v: ui.View<Msg>) {
+    let lit = s.update == 3 || s.update == 4
+    v.row("update", ui.Box { h: .Fixed(30.0), w: .Hug, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: if lit { .Some(ink(BONE)) } else { .None }, hover_bg: .Some(ink(if lit { 0xFFFFFF } else { DEEP })) }) }) { mut v =>
+        v.on_click(.Update)
+        v.describe_click_label("Look for a new version")
+        let hex = if lit { DEEP } else if s.update == 1 { 0xF0858C } else { PINK }
+        v.canvas_static("arrow", ui.Size { w: 16.0, h: 16.0 }) { mut g =>
+            let st = pen(1.8, hex)
+            g.line(p(8.0, 1.5), p(8.0, 9.8), st)
+            g.line(p(4.6, 6.6), p(8.0, 10.0), st)
+            g.line(p(11.4, 6.6), p(8.0, 10.0), st)
+            g.line(p(2.2, 11.4), p(2.2, 14.2), st)
+            g.line(p(2.2, 14.2), p(13.8, 14.2), st)
+            g.line(p(13.8, 14.2), p(13.8, 11.4), st)
+        }
+        if lit { v.text("t", if s.update == 4 { "Restart" } else { "Update" }, v.style(firm(DEEP, 15.0))) }
     }
 }
 
@@ -492,6 +514,38 @@ priv fn nag(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
                     press(mut v, "later", "Keep not paying", .Later)
                     link(mut v, "Buy a licence", false, .Buy)
                 }
+            }
+        }
+    }
+}
+
+/// It won't open its mouth until you say the word.
+priv fn ask(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
+    let .Some(k) = s.lock else { return }
+    v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
+        v.describe_dialog()
+        v.key(.Enter, ui.Mods {}, .Unlock)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        let w = std.num.min(wide - EDGE * 2.0, 460.0)
+        let r = std.num.clamp(high * 0.09, 40.0, 64.0)
+        v.col("in", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, justify: .Center }) { mut v =>
+            v.canvas_static("eyes", ui.Size { w: r * 4.4, h: r * 2.0 + 8.0 }) { mut g =>
+                // Sideways, as if somebody's listening.
+                let (px, lid) = if k.wrong { (0.0f32, 0.46f32) } else { (0.42f32, 0.30f32) }
+                eye(mut g, r + 4.0, r + 4.0, r, px, 0.14, lid)
+                eye(mut g, r * 3.4 - 4.0, r + 4.0, r, px, 0.14, lid)
+            }
+            v.spacer("a", .Fixed(1.0), .Fixed(18.0))
+            v.text("big", if k.wrong { "Not that one." } else { "What's the password?" }, v.style(firm(0xFFFFFF, 40.0)))
+            v.spacer("b", .Fixed(1.0), .Fixed(6.0))
+            v.text("which", "${fit(leaf(k.path), 44)} is locked. I'll forget it as soon as I'm in.", v.style(words(PINK, 15.0)))
+            v.spacer("c", .Fixed(1.0), .Fixed(20.0))
+            let box = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0), bg: .Some(ink(DEEP)), radius: 7.0, ..words(0xFFFFFF, 18.0) })
+            v.field("secret", "Whisper it", s.typed, ui.FieldSpec { w: .Fixed(w), h: .Fixed(46.0), style: box }) { move t => .Secret { text: t } }
+            v.spacer("d", .Fixed(1.0), .Fixed(16.0))
+            v.row("choices", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                press(mut v, "open", "Open up", .Unlock)
+                link(mut v, "Leave it", false, .Close)
             }
         }
     }

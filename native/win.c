@@ -155,10 +155,9 @@ uint32_t blood_rawr_light(uint32_t want) {
 }
 
 // ------------------------------------------------------------------ Explorer's right-click menu
-// The menu's shape, and waiting for the other files, are M2AF's work:
+// Having one, and waiting for the other files, are M2AF's work:
 // https://github.com/Ennyw/bloodrawr/pull/4
 
-static const WCHAR *FILES = L"Software\\Classes\\*\\shell\\BloodRawr", *FOLDERS = L"Software\\Classes\\Directory\\shell\\BloodRawr";
 static const WCHAR *ENDINGS[] = {L".zip", L".rar", L".7z", L".tar", L".gz", L".tgz", L".xz", L".txz", L".bz2", L".tbz2", L".zst", L".tzst",
                                  L".iso", L".cab", L".deb", L".lha", L".lzh", L".cpio", L".ar", L".jar", L".001", L".z"};
 
@@ -166,24 +165,58 @@ static int put(const WCHAR *key, const WCHAR *name, const WCHAR *value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof(WCHAR))) == ERROR_SUCCESS;
 }
 
-static int put_choice(const WCHAR *menu, const WCHAR *key, const WCHAR *label, const WCHAR *only, const WCHAR *exe, const WCHAR *flag) {
-    WCHAR at[256], inner[280], command[MAX_PATH + 64];
-    wcscpy(at, menu); wcscat(at, L"\\shell\\"); wcscat(at, key);
+// The choices sit straight in the menu, the way WinRAR's do, rather than one step further in. Explorer keeps them in
+// the order of their keys.
+static const struct { const WCHAR *key, *label, *flag; int archives; } CHOICES[] = {
+    {L"BloodRawr.1open", L"Open with BloodRawr", L"", 1},
+    {L"BloodRawr.2here", L"Extract here", L"--unzip-here ", 1},
+    {L"BloodRawr.3folder", L"Extract to a new folder", L"--unzip ", 1},
+    {L"BloodRawr.4zip", L"Add to a ZIP", L"--zip ", 0},
+};
+static const WCHAR *PLACES[] = {L"Software\\Classes\\*\\shell\\", L"Software\\Classes\\Directory\\shell\\"};
+
+static int put_choice(int place, int n, const WCHAR *only, const WCHAR *exe) {
+    WCHAR at[128], inner[150], command[MAX_PATH + 64], icon[MAX_PATH + 8];
+    wcscpy(at, PLACES[place]); wcscat(at, CHOICES[n].key);
     wcscpy(inner, at); wcscat(inner, L"\\command");
-    wcscpy(command, L"\""); wcscat(command, exe); wcscat(command, L"\" "); wcscat(command, flag); wcscat(command, L" \"%1\"");
-    return put(at, L"MUIVerb", label) && put(at, L"MultiSelectModel", L"Player") && (!only || put(at, L"AppliesTo", only)) && put(inner, NULL, command);
+    wcscpy(command, L"\""); wcscat(command, exe); wcscat(command, L"\" "); wcscat(command, CHOICES[n].flag); wcscat(command, L"\"%1\"");
+    wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
+    return put(at, L"MUIVerb", CHOICES[n].label) && put(at, L"Icon", icon) && put(at, L"MultiSelectModel", n ? L"Player" : L"Single")
+        && (!CHOICES[n].archives || put(at, L"AppliesTo", only)) && put(inner, NULL, command);
 }
 
-static int put_menu(const WCHAR *menu, const WCHAR *exe) {
-    WCHAR icon[MAX_PATH + 8];
+// Lets Windows offer BloodRawr for archives, under `Open with` and in Default apps. Which one opens them stays the person's choice.
+static const WCHAR *KIND = L"Software\\Classes\\BloodRawr.Archive", *ABOUT = L"Software\\BloodRawr\\Capabilities";
+static int put_kinds(const WCHAR *exe) {
+    WCHAR command[MAX_PATH + 16], icon[MAX_PATH + 8], key[80];
+    wcscpy(command, L"\""); wcscat(command, exe); wcscat(command, L"\" \"%1\"");
     wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
-    return put(menu, L"MUIVerb", L"BloodRawr") && put(menu, L"Icon", icon) && put(menu, L"SubCommands", L"")
-        && put_choice(menu, L"3zip", L"Add to a ZIP", NULL, exe, L"--zip");
+    int ok = put(KIND, NULL, L"Archive") && put(L"Software\\Classes\\BloodRawr.Archive\\DefaultIcon", NULL, icon)
+        && put(L"Software\\Classes\\BloodRawr.Archive\\shell\\open\\command", NULL, command)
+        && put(ABOUT, L"ApplicationName", L"BloodRawr") && put(ABOUT, L"ApplicationDescription", L"Opens archives, and makes ZIPs")
+        && put(L"Software\\RegisteredApplications", L"BloodRawr", ABOUT);
+    for (size_t i = 0; ok && i < sizeof ENDINGS / sizeof *ENDINGS; i++) {
+        wcscpy(key, L"Software\\Classes\\"); wcscat(key, ENDINGS[i]); wcscat(key, L"\\OpenWithProgids");
+        ok = put(key, L"BloodRawr.Archive", L"") && put(L"Software\\BloodRawr\\Capabilities\\FileAssociations", ENDINGS[i], L"BloodRawr.Archive");
+    }
+    return ok;
 }
 
 static void menu_off(void) {
-    RegDeleteTreeW(HKEY_CURRENT_USER, FILES);
-    RegDeleteTreeW(HKEY_CURRENT_USER, FOLDERS);
+    WCHAR key[80];
+    for (size_t i = 0; i < sizeof ENDINGS / sizeof *ENDINGS; i++) {
+        wcscpy(key, L"Software\\Classes\\"); wcscat(key, ENDINGS[i]); wcscat(key, L"\\OpenWithProgids");
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, key, L"BloodRawr.Archive");
+    }
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"BloodRawr");
+    RegDeleteTreeW(HKEY_CURRENT_USER, ABOUT);
+    RegDeleteTreeW(HKEY_CURRENT_USER, KIND);
+    for (int p = 0; p < 2; p++) for (int n = -1; n < 4; n++) {
+        // The first test builds had one entry that opened into the rest.
+        WCHAR at[128];
+        wcscpy(at, PLACES[p]); wcscat(at, n < 0 ? L"BloodRawr" : CHOICES[n].key);
+        RegDeleteTreeW(HKEY_CURRENT_USER, at);
+    }
 }
 
 static int menu_on(const WCHAR *exe) {
@@ -193,20 +226,21 @@ static int menu_on(const WCHAR *exe) {
         wcscat(only, L"System.FileExtension:=\""); wcscat(only, ENDINGS[i]); wcscat(only, L"\"");
     }
     menu_off();
-    int ok = put_menu(FILES, exe) && put_menu(FOLDERS, exe)
-        && put_choice(FILES, L"1here", L"Unzip here", only, exe, L"--unzip-here")
-        && put_choice(FILES, L"2folder", L"Unzip to a new folder", only, exe, L"--unzip");
+    int ok = put_choice(1, 3, NULL, exe) && put_kinds(exe);
+    for (int n = 0; n < 4; n++) ok = ok && put_choice(0, n, only, exe);
     if (!ok) menu_off();
     return ok;
 }
 
-// Puts BloodRawr in the right-click menu with 1, takes it out with 0, and anything else just asks. Only for this
+// Puts BloodRawr in the right-click menu and `Open with` with 1, takes it out with 0, and anything else just asks. Only for this
 // person, and only ever because they pressed the button.
 uint32_t blood_rawr_menu(uint32_t want) {
     WCHAR exe[MAX_PATH], icon[MAX_PATH + 8], now[MAX_PATH + 8];
     DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH), size = sizeof now;
     if (!n || n >= MAX_PATH) return 2;
-    int there = RegGetValueW(HKEY_CURRENT_USER, FILES, L"Icon", RRF_RT_REG_SZ, NULL, now, &size) == ERROR_SUCCESS;
+    int there = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr.4zip", L"Icon", RRF_RT_REG_SZ, NULL, now, &size) == ERROR_SUCCESS;
+    HKEY first;
+    if (!there && !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr", 0, KEY_READ, &first)) { RegCloseKey(first); there = 1; now[0] = 0; }
     wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
     // It's only a download, so it gets moved about. The menu follows it.
     if (want > 1 && (!there || !_wcsicmp(icon, now))) return there;
@@ -272,4 +306,153 @@ uint32_t blood_rawr_gather(const uint8_t *text, size_t len) {
     paths = heap;
     used = heaped;
     return 1;
+}
+
+// ------------------------------------------------------------------ new versions
+// Nothing here goes online until the person presses the update arrow. From then on it also looks once a day. It only
+// ever asks GitHub which version is newest, and fetches that.
+#include <winhttp.h>
+#ifndef RAWR_REPO
+#define RAWR_REPO L"/Ennyw/bloodrawr"
+#define RAWR_FILE L"BloodRawr.exe"
+#endif
+enum { NOTHING = 0, LOOKING = 1, NEWEST = 2, NEWER = 3, SWAPPED = 4, TROUBLE = 5 };
+static volatile LONG fresh_state;
+static WCHAR fresh_tag[24], my_version[24];
+static HANDLE fresh_thread;
+
+static int newer(const WCHAR *a, const WCHAR *b) {
+    for (int i = 0; i < 3; i++) {
+        unsigned x = 0, y = 0;
+        while (*a >= '0' && *a <= '9') x = x * 10 + (*a++ - '0');
+        while (*b >= '0' && *b <= '9') y = y * 10 + (*b++ - '0');
+        if (x != y) return x > y;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+    return 0;
+}
+
+typedef struct { HINTERNET web, site, ask; } visit;
+static void leave(visit *v) { if (v->ask) WinHttpCloseHandle(v->ask); if (v->site) WinHttpCloseHandle(v->site); if (v->web) WinHttpCloseHandle(v->web); }
+// Asks github.com for a page, and gives back the answer's number, or 0.
+static DWORD call(visit *v, const WCHAR *page, DWORD redirects) {
+    DWORD code = 0, n = sizeof code;
+    memset(v, 0, sizeof *v);
+    v->web = WinHttpOpen(L"BloodRawr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
+    if (v->web) WinHttpSetTimeouts(v->web, 10000, 10000, 15000, 30000);
+    if (v->web) v->site = WinHttpConnect(v->web, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (v->site) v->ask = WinHttpOpenRequest(v->site, L"GET", page, NULL, NULL, NULL, WINHTTP_FLAG_SECURE);
+    if (!v->ask || !WinHttpSetOption(v->ask, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects)) return 0;
+    if (!WinHttpSendRequest(v->ask, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(v->ask, NULL)) return 0;
+    if (!WinHttpQueryHeaders(v->ask, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code, &n, NULL)) return 0;
+    return code;
+}
+
+static DWORD WINAPI look_for_newer(void *unused) {
+    (void)unused;
+    visit v;
+    WCHAR to[512];
+    DWORD n = sizeof to;
+    LONG end = TROUBLE;
+    // "Latest" sends you on to the page of the newest version, which has its number in the address.
+    DWORD code = call(&v, RAWR_REPO L"/releases/latest", WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+    if (code >= 300 && code < 400 && WinHttpQueryHeaders(v.ask, WINHTTP_QUERY_LOCATION, NULL, to, &n, NULL)) {
+        WCHAR *tag = wcsstr(to, L"/releases/tag/");
+        end = NEWEST;
+        if (tag) {
+            tag += 14;
+            size_t i = tag[0] == 'v';
+            while (i < 23 && ((tag[i] >= '0' && tag[i] <= '9') || tag[i] == '.')) i++;
+            if (i > 1 && !tag[i]) { wcscpy(fresh_tag, tag); if (newer(tag + (tag[0] == 'v'), my_version)) end = NEWER; }
+        }
+    }
+    leave(&v);
+    InterlockedExchange(&fresh_state, end);
+    return 0;
+}
+
+static int me(WCHAR *exe, WCHAR *next, WCHAR *old) {
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n + 5 >= MAX_PATH) return 0;
+    wcscpy(next, exe); wcscat(next, L".new");
+    wcscpy(old, exe); wcscat(old, L".old");
+    return 1;
+}
+
+// Downloads the new one beside this one, and only when all of it has arrived swaps the two. Windows lets a running
+// program be renamed, though not replaced.
+static DWORD WINAPI swap_for_newer(void *unused) {
+    (void)unused;
+    visit v = {0};
+    WCHAR page[200], exe[MAX_PATH], next[MAX_PATH], old[MAX_PATH];
+    static char room[65536];
+    DWORD size = 0, n = sizeof size, got = 0, all = 0, put_in = 0;
+    int ok = 0;
+    wcscpy(page, RAWR_REPO L"/releases/download/"); wcscat(page, fresh_tag); wcscat(page, L"/" RAWR_FILE);
+    if (me(exe, next, old) && call(&v, page, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP) == 200
+        && WinHttpQueryHeaders(v.ask, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, NULL, &size, &n, NULL)
+        && size > 200000 && size < 100000000) {
+        HANDLE f = CreateFileW(next, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            ok = 1;
+            while (ok && all < size && WinHttpReadData(v.ask, room, sizeof room, &got) && got) {
+                if (!all && (got < 2 || room[0] != 'M' || room[1] != 'Z')) ok = 0;
+                ok = ok && WriteFile(f, room, got, &put_in, NULL) && put_in == got;
+                all += got;
+            }
+            ok = ok && all == size && FlushFileBuffers(f);
+            CloseHandle(f);
+            DeleteFileW(old);
+            ok = ok && MoveFileExW(exe, old, MOVEFILE_REPLACE_EXISTING);
+            if (ok && !MoveFileExW(next, exe, 0)) { MoveFileExW(old, exe, 0); ok = 0; }
+            if (!ok) DeleteFileW(next);
+        }
+    }
+    leave(&v);
+    InterlockedExchange(&fresh_state, ok ? SWAPPED : TROUBLE);
+    return 0;
+}
+
+static uint32_t today(void) { FILETIME t; GetSystemTimeAsFileTime(&t); return (uint32_t)((((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime) / 864000000000ULL); }
+
+// 0 asks how it's going, 1 looks, 2 fetches, and 3 looks if it may and hasn't today.
+uint32_t blood_rawr_update(uint32_t want, const uint8_t *version, size_t len) {
+    const WCHAR *ours = L"Software\\BloodRawr";
+    DWORD day = today(), then = 0, n = sizeof then;
+    if (fresh_state == LOOKING || !want) return (uint32_t)fresh_state;
+    if (want == 3) {
+        WCHAR exe[MAX_PATH], next[MAX_PATH], old[MAX_PATH];
+        if (me(exe, next, old)) DeleteFileW(old);
+        if (RegGetValueW(HKEY_CURRENT_USER, ours, L"Looked", RRF_RT_REG_DWORD, NULL, &then, &n) || then == day) return 0;
+    }
+    if (want == 2 && fresh_state != NEWER) return (uint32_t)fresh_state;
+    if (want != 2) {
+        size_t i = 0;
+        for (; i < len && i < 23; i++) my_version[i] = version[i];
+        my_version[i] = 0;
+        RegSetKeyValueW(HKEY_CURRENT_USER, ours, L"Looked", REG_DWORD, &day, sizeof day);
+    }
+    InterlockedExchange(&fresh_state, LOOKING);
+    if (fresh_thread) CloseHandle(fresh_thread);
+    fresh_thread = CreateThread(NULL, 0, want == 2 ? swap_for_newer : look_for_newer, NULL, 0, NULL);
+    if (!fresh_thread) InterlockedExchange(&fresh_state, TROUBLE);
+    return (uint32_t)fresh_state;
+}
+
+// The newest version's number.
+uint64_t blood_rawr_newest(uint8_t *out, size_t cap) {
+    size_t n = 0;
+    for (const WCHAR *p = fresh_tag + (fresh_tag[0] == 'v'); *p && n < cap; p++) out[n++] = (uint8_t)*p;
+    return n;
+}
+
+// Starts the program again, which by now is the new one.
+void blood_rawr_restart(void) {
+    WCHAR exe[MAX_PATH], next[MAX_PATH], old[MAX_PATH], line[MAX_PATH + 3];
+    STARTUPINFOW how = {.cb = sizeof how};
+    PROCESS_INFORMATION it;
+    if (!me(exe, next, old)) return;
+    wcscpy(line, L"\""); wcscat(line, exe); wcscat(line, L"\"");
+    if (CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &how, &it)) { CloseHandle(it.hThread); CloseHandle(it.hProcess); }
 }
