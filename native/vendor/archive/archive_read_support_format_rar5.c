@@ -210,6 +210,9 @@ struct decode_table {
 	uint16_t decode_num[306];
 };
 
+/* BloodRawr: set while only the names are wanted. */
+extern int rawr_just_listing;
+
 struct comp_state {
 	/* Flag used to specify if unpacker needs to reinitialize the
 	   uncompression context. */
@@ -2023,7 +2026,7 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
 	 * buffer first are invalid, unless previous data was encrypted, in
 	 * which case we may never have had the chance */
 
-	if(rar5->file.solid > 0 && rar5->cstate.data_encrypted == 0 &&
+	if(!rawr_just_listing && rar5->file.solid > 0 && rar5->cstate.data_encrypted == 0 &&
 	    rar5->cstate.window_buf == NULL) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 				  "Declared solid file, but no window buffer "
@@ -4584,6 +4587,15 @@ static int rar5_read_data(struct archive_read *a, const void **buff,
 	}
 
 	ret = do_unpack(a, rar5, buff, size, offset);
+	/* BloodRawr: what was locked comes with up to 15 bytes of padding. Once
+	 * the whole file is out, that's all that can be left. */
+	if((ret == ARCHIVE_OK || ret == ARCHIVE_EOF) &&
+	    rar5->file.bytes_remaining > 0 && rar5->file.bytes_remaining < 16 &&
+	    rar5->cstate.last_write_ptr == rar5->file.unpacked_size) {
+		if(ARCHIVE_OK != consume(a, rar5->file.bytes_remaining))
+			return ARCHIVE_FATAL;
+		rar5->file.bytes_remaining = 0;
+	}
 	if(ret == ARCHIVE_FAILED) {
 		/* A failure leaves the decoder partway through a block,
 		 * with tables, filters and window in an unknown state.
@@ -4628,7 +4640,7 @@ static int rar5_read_data(struct archive_read *a, const void **buff,
 static int rar5_read_data_skip(struct archive_read *a) {
 	struct rar5 *rar5 = a->format->data;
 
-	if(rar5->main.solid && (rar5->cstate.data_encrypted == 0)) {
+	if(rar5->main.solid && (rar5->cstate.data_encrypted == 0) && !rawr_just_listing) {
 		/* In solid archives, instead of skipping the data, we need to
 		 * extract it, and dispose the result. The side effect of this
 		 * operation will be setting up the initial window buffer state

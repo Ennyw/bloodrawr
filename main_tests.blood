@@ -357,3 +357,124 @@ test "locked ZIPs ask, and only open for the right word" {
         }
     }
 }
+
+/// The same again, with even the names locked up: a RAR of today, one from before 2013, and a 7z.
+const RAR5: str = "526172211a07010085a8238b21040000010f9057880251fa7714a11864f45fdf843dd8848b6d81f5d5d77b6a661e2c2b9ddf4463bec800993b581add6a584d93ed01eaf938bb832609fadcd94fc59bb945861800d664d4624d248d8a4b48305c77e5a7f91c237ff1de439dd8cf6ce74aed159061403160df53223f726d9aa584ac45f1603a601968c2e6c81aed440800d6b1b86ba5f59c5bea5b395455bbad607824ff2b7c5278bfe3bfb0e2cd0d927711d2638654ffaf3bc71186e80dde9a66c8244fca92eb9891c4f509e168fe3a924eb6c70975aa1db459cd895c81d7fa8c337f2c6d36c922d126dd2d226448f1822175ac43bbcb1ba67df4218c4073eed185e90c7cbd4eacee4509b8674908278fdbd33b60594e80f15de4ab7713c9"
+const RAR4: str = "526172211a0700ce997380000d0000000000000043c80bbc82b8065e8ac9be9f767fc9b650fcd70cbe51dccb6308cec47bdb58d5273627057857141c9a9df4145e4423c4abf26b5caba9eb846a7a230faffead70b4c585e3a52841c2af4879fd99107053f8f41ca40fdf016156deafb4a8089cadc951b2b0be6c8c6643c80bbc82b8065e36bc9efa42b4a49a761f50e18f7ded12d60a968d4bb2b209391df01c536d0948851e5e766d37ae379876812384e060fc43c80bbc82b8065e98d961965d8e9762199096b50eaf2eb2"
+const SEVEN: str = "377abcaf271c0004482ebf9880000000000000003b000000000000002d360f548f966b40701bcd61fc95b87a0a3243f9c555af77eca427f8c9b1d7f1b97aec02af5ff379fcd2e67150d44e7b5c7a90e8d2a2301b6e9faaab05cf47abebe6adafbbc2f36a6a42e314b4bcd9de09263fbdec7f058934768e06f84e34586e850c7dd3c1bc27579a816adb4046ae034394c012cc751eced5052cdc2cafbff4ef43dc17061001097000070b0100022406f1070112530fd90f9746e0646d24bbaaa0f4dfcd403e23030101055d0010000001000c707e0a01fed4e1640000"
+
+test "a RAR or 7z that hides its names asks before it opens" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        for name in ["new.rar", "old.rar", "seven.7z"] {
+            std.sys.Fs.write("$home/$name", unhex(match name { "new.rar" => RAR5, "old.rar" => RAR4, _ => SEVEN }))?
+            let folder = stem_of(name)
+            let s = new_app()
+            let more = load(mut s, "$home/$name", false)
+            run(mut s, more)
+            assert s.sheet is .Lock && s.open.is_none()
+            s.typed = "roar"
+            more = act(mut s, .Unlock)
+            run(mut s, more)
+            assert s.sheet is .Lock && s.open.is_none()
+            assert match s.lock { .Some(k) => k.wrong, .None => false }
+            s.typed = "rawr"
+            more = act(mut s, .Unlock)
+            run(mut s, more)
+            assert s.open.is_some() && s.sheet is .None && !s.trouble && s.typed == "" && row_of(s, "day") == 1
+            // Once is enough while it's open.
+            more = check(mut s)
+            run(mut s, more)
+            assert s.status == FINE
+            more = unpack(mut s)
+            run(mut s, more)
+            assert s.sheet is .None && !s.trouble
+            assert std.sys.Fs.read_text("$home/$folder/day/a.txt")? == "secret plans"
+            go_up(mut s)
+            assert s.open.is_none() && s.key == ""
+        }
+    }
+}
+
+test "a ZIP with a password keeps people out, and lets me back in" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write("$home/diary.txt", std.bytes.of_str("dear diary"))?
+        let s = new_app()
+        go(mut s, home)
+        s.picked[row_of(s, "diary.txt")] = true
+        let more = act(mut s, .Seal)
+        assert !more && s.sheet is .Seal
+        // Changing your mind makes nothing.
+        let _ = act(mut s, .Close)
+        assert s.sheet is .None && s.sealing.is_empty() && at_path("$home/diary.txt.zip") == 0
+        let _ = act(mut s, .Seal)
+        s.typed = "naïve 🔑"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert !s.trouble && at_path("$home/diary.txt.zip") == 1
+        more = load(mut s, "$home/diary.txt.zip", false)
+        run(mut s, more)
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.sheet is .Lock
+        s.typed = "naïve 🔑"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert s.sheet is .None && !s.trouble
+        assert std.sys.Fs.read_text("${s.made}/diary.txt")? == "dear diary"
+        // The next ZIP has nothing to do with it.
+        go(mut s, home)
+        more = pack(mut s, ["$home/diary.txt", "$home/diary.txt.zip"])
+        run(mut s, more)
+        more = load(mut s, "$home/Archive.zip", false)
+        run(mut s, more)
+        more = check(mut s)
+        run(mut s, more)
+        assert s.status == FINE
+    }
+}
+
+test "an archive inside an archive opens, and what comes out of it lands next to the first" {
+    provide { std.sys.Host, ui.desktop.Host.Live, Native } {
+        let td = std.r#test.TempDir.with_prefix("rawr")?
+        defer { td.close() catch { _ => {} } }
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("$home/box")?
+        std.sys.Fs.write("$home/box/in.zip", unhex(AES))?
+        std.sys.Fs.write("$home/box/free money.exe", std.bytes.of_str("MZ"))?
+        let s = new_app()
+        let more = pack(mut s, ["$home/box"])
+        run(mut s, more)
+        more = load(mut s, "$home/box.zip", false)
+        run(mut s, more)
+        let _ = open_row(mut s, row_of(s, "box"))
+        // Programs stay shut.
+        more = open_row(mut s, row_of(s, "free money.exe"))
+        assert !more && s.trouble && s.taste == ""
+        more = open_row(mut s, row_of(s, "in.zip"))
+        run(mut s, more)
+        assert s.outers.len() == 1 && row_of(s, "day") == 1 && !s.trouble
+        more = unpack(mut s)
+        run(mut s, more)
+        assert s.sheet is .Lock
+        s.typed = "rawr"
+        more = act(mut s, .Unlock)
+        run(mut s, more)
+        assert !s.trouble && std.sys.Fs.read_text("$home/in/day/a.txt")? == "secret plans"
+        // And back out the way we came.
+        go_up(mut s)
+        assert s.outers.is_empty() && s.inner == "box/" && row_of(s, "in.zip") > 0
+        go_up(mut s)
+        go_up(mut s)
+        assert s.open.is_none() && row_of(s, "box.zip") < s.rows.len()
+        assert runs("a.EXE. ") && runs("x.pdf.lnk") && !runs("a.pdf")
+        Native.tidy()
+    }
+}

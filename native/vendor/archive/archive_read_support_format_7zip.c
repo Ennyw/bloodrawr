@@ -198,6 +198,8 @@ struct _7z_folder {
 	size_t			 packIndex;
 	/* Unoperated bytes. */
 	int64_t			 skipped_bytes;
+	/* BloodRawr: which input each packed stream goes to. */
+	size_t			 packed[16];
 };
 
 struct _7z_coders_info {
@@ -2414,7 +2416,8 @@ read_Folder(struct archive_read *a, struct _7z_folder *f)
 	 */
 	if (parse_7zip_size(a, &(f->numCoders)) < 0)
 		return (-1);
-	if (f->numCoders > 4)
+	/* BloodRawr: up to 10, as a locked folder has a coder more for each stream. */
+	if (f->numCoders > 10)
 		/* Too many coders. */
 		return (-1);
 
@@ -2519,11 +2522,14 @@ read_Folder(struct archive_read *a, struct _7z_folder *f)
 		}
 		if (i == numInStreamsTotal)
 			return (-1);
+		f->packed[0] = i;
 	} else {
 		for (i = 0; i < f->numPackedStreams; i++) {
 			size_t packedStream;
 			if (parse_7zip_size(a, &packedStream) < 0)
 				return (-1);
+			if (i < 16)
+				f->packed[i] = packedStream;
 		}
 	}
 	f->numInStreams = numInStreamsTotal;
@@ -2835,6 +2841,76 @@ free_StreamsInfo(struct _7z_stream_info *si)
 	free_SubStreamsInfo(&(si->ss));
 }
 
+/*
+ * BloodRawr: takes the AES coders out of a folder, and has the bytes they were for unlocked before they get here. See
+ * `native/locked.c`. Does nothing when there's no password.
+ */
+int rawr_unveil(int64_t at, int64_t len, const unsigned char *how, size_t n);
+static void
+unlock_folder(struct _7zip *zip, struct _7z_pack_info *pi, struct _7z_folder *f)
+{
+	size_t c = 0;
+
+	while (c < f->numCoders) {
+		struct _7z_coder *coder = &f->coders[c];
+		size_t in = 0, out = 0, i, k, b;
+		int64_t size;
+
+		for (i = 0; i < c; i++) {
+			in += f->coders[i].numInStreams;
+			out += f->coders[i].numOutStreams;
+		}
+		if (coder->codec != _7Z_CRYPTO_AES_256_SHA_256 ||
+		    coder->numInStreams != 1 || coder->numOutStreams != 1) {
+			c++;
+			continue;
+		}
+		for (k = 0; k < f->numPackedStreams && k < 16; k++)
+			if (f->packed[k] == in)
+				break;
+		if (k >= f->numPackedStreams || k >= 16)
+			return;
+		i = f->packIndex + k;
+		size = f->unPackSize[out];
+		if (i >= pi->numPackStreams || size < 0 || size > pi->sizes[i] ||
+		    !rawr_unveil(zip->seek_base + pi->positions[i], pi->sizes[i],
+		    coder->properties, coder->propertiesSize))
+			return;
+		/* What's left after the padding. */
+		pi->sizes[i] = size;
+		for (b = 0; b < f->numBindPairs; b++)
+			if (f->bindPairs[b].outIndex == out)
+				break;
+		if (b == f->numBindPairs) {
+			/* It was only locked, not squeezed. */
+			coder->codec = _7Z_COPY;
+			c++;
+			continue;
+		}
+		f->packed[k] = f->bindPairs[b].inIndex;
+		memmove(&f->bindPairs[b], &f->bindPairs[b + 1],
+		    (f->numBindPairs - b - 1) * sizeof(*f->bindPairs));
+		f->numBindPairs--;
+		free(coder->properties);
+		memmove(coder, coder + 1, (f->numCoders - c - 1) * sizeof(*coder));
+		f->numCoders--;
+		memset(&f->coders[f->numCoders], 0, sizeof(*coder));
+		memmove(&f->unPackSize[out], &f->unPackSize[out + 1],
+		    (f->numOutStreams - out - 1) * sizeof(*f->unPackSize));
+		f->numOutStreams--;
+		f->numInStreams--;
+		for (b = 0; b < f->numBindPairs; b++) {
+			if (f->bindPairs[b].inIndex > in)
+				f->bindPairs[b].inIndex--;
+			if (f->bindPairs[b].outIndex > out)
+				f->bindPairs[b].outIndex--;
+		}
+		for (i = 0; i < f->numPackedStreams && i < 16; i++)
+			if (f->packed[i] > in)
+				f->packed[i]--;
+	}
+}
+
 static int
 read_StreamsInfo(struct archive_read *a, struct _7z_stream_info *si)
 {
@@ -2887,6 +2963,7 @@ read_StreamsInfo(struct archive_read *a, struct _7z_stream_info *si)
 			    packIndex, f[i].numPackedStreams) ||
 			    packIndex > si->pi.numPackStreams)
 				return (-1);
+			unlock_folder(zip, &si->pi, &f[i]);
 		}
 		if ((p = header_bytes(a, 1)) == NULL)
 			return (-1);

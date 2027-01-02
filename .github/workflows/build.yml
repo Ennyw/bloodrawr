@@ -1,10 +1,15 @@
-# Tests and builds BloodRawr on Windows, and gives it a few real jobs to do.
+# Tests and builds BloodRawr on Windows and Linux, and gives it a few real jobs to do. Run it by hand with a version, such as
+# 2.0.0, and it also drafts a release with the downloads, for a person to publish.
 name: build
 on:
   push:
     branches: [main, the-mouth]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Draft a release with this version, such as 2.0.0
+        required: false
 permissions:
   contents: read
 env:
@@ -77,3 +82,57 @@ jobs:
           Copy-Item BloodRawr.exe, LICENSE, LICENSES.txt dist
       - uses: actions/upload-artifact@v4
         with: { name: BloodRawr-windows, path: dist }
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19
+          sudo apt-get update && sudo apt-get install -y lld-19 libclang-19-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers fonts-inter
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION" || curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"; echo "$HOME/.blood" >> "$GITHUB_PATH"
+      - name: A graphics library with only what this needs
+        run: |
+          git clone --depth 1 --branch v29.0.1.1 --recurse-submodules https://github.com/gfx-rs/wgpu-native "$RUNNER_TEMP/wgpu"
+          cd "$RUNNER_TEMP/wgpu"
+          sed -i 's/memory_hints: Default::default()/memory_hints: wgt::MemoryHints::MemoryUsage/' src/conv.rs
+          printf '\n[profile.small]\ninherits = "release"\nopt-level = "z"\nlto = "fat"\ncodegen-units = 1\npanic = "abort"\nstrip = "debuginfo"\n' >> Cargo.toml
+          LIBCLANG_PATH=/usr/lib/llvm-19/lib cargo build --profile small --no-default-features --features wgsl,vulkan
+          mkdir -p "$HOME/slim/lib" "$HOME/slim/bin" "$HOME/slim/include/webgpu"
+          cp "$GITHUB_WORKSPACE/.github/slim-clang" "$HOME/slim/bin/"
+          cp target/small/libwgpu_native.a "$HOME/slim/lib/"
+          cp ffi/webgpu-headers/webgpu.h ffi/wgpu.h "$HOME/slim/include/webgpu/"
+      - run: blood --version
+      - name: Test and build
+        run: |
+          # Blood only trusts headers that live beside the compiler it was given.
+          export BLOOD_CC="$HOME/slim/bin/slim-clang"
+          blood test
+          blood build bloodrawr.main --release --opt s --lto full -o BloodRawr
+          strip BloodRawr
+          mkdir -p dist pack/BloodRawr
+          cp BloodRawr LICENSE LICENSES.txt pack/BloodRawr/
+          tar -cJf dist/BloodRawr-linux.tar.xz -C pack BloodRawr
+      - name: Run it
+        run: |
+          ls -l BloodRawr dist; ldd BloodRawr
+          mkdir try; echo hi > try/note.txt
+          ./BloodRawr --pose "$PWD/try" --headless-render dist/linux.png --frames 3
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist }
+  release:
+    if: inputs.version != ''
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - env: { GH_TOKEN: "${{ github.token }}", V: "${{ inputs.version }}" }
+        run: |
+          # The update arrow fetches BloodRawr.exe by that name, and compares the tag with the version in main.blood.
+          grep -q "VERSION: str = \"$V\"" main.blood
+          gh release create "$V" --draft --target "$GITHUB_SHA" --title "BloodRawr $V" --notes-file .github/notes.md got/BloodRawr-windows/BloodRawr.exe got/linux/BloodRawr-linux.tar.xz

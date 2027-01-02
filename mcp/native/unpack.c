@@ -401,10 +401,11 @@ static char block[131072];
 
 // Reads one file out of the archive, into `f` when there is one. 0 when that went wrong.
 static int pour(struct archive *a, FILE *f, const char *name, int64_t all) {
+    int again = 0;
     while (!job.stop) {
         la_ssize_t n = archive_read_data(a, block, sizeof block);
         if (!n) return 1;
-        if (n == ARCHIVE_RETRY) continue;
+        if (n == ARCHIVE_RETRY && again++ < 50) continue;
         if (n < 0) {
             char text[256];
             const char *said = archive_error_string(a);

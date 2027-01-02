@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "locked.h"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -388,6 +389,58 @@ void blood_rawr_secret(const uint8_t *text, size_t n) {
     if (n) secret = copy(text, n);
 }
 
+// The locked RAR or 7z being read, where in it, and how many things have come out of it.
+static veil *bare;
+static int64_t under_at;
+static uint64_t entry_no;
+static la_ssize_t under_read(struct archive *a, void *with, const void **out) {
+    static char room[262144];
+    int64_t n = veil_read(bare, under_at, room, sizeof room);
+    (void)with;
+    if (n < 0) { archive_set_error(a, -1, "Truncated"); return -1; }
+    under_at += n;
+    *out = room;
+    return (la_ssize_t)n;
+}
+static la_int64_t under_seek(struct archive *a, void *with, la_int64_t to, int from) {
+    (void)a; (void)with;
+    int64_t at = from == SEEK_SET ? to : from == SEEK_CUR ? under_at + to : veil_size(bare) + to;
+    if (at < 0) return ARCHIVE_FATAL;
+    return under_at = at;
+}
+static la_int64_t under_skip(struct archive *a, void *with, la_int64_t n) {
+    (void)a; (void)with;
+    if (n > veil_size(bare) - under_at) n = veil_size(bare) - under_at;
+    under_at += n;
+    return n;
+}
+static int under_close(struct archive *a, void *with) { (void)a; (void)with; veil_close(bare); bare = NULL; return ARCHIVE_OK; }
+
+// Opens the volumes with their lock off. 1 when it did, 0 when there isn't one, -1 with `why` filled in.
+static int unlock(struct archive *a, pc **parts, const int64_t *sizes, size_t n) {
+    FILE **files = calloc(n, sizeof *files);
+    size_t k = 0;
+    int why = VEIL_NONE, r;
+    if (!files) return 0;
+    while (k < n && (files[k] = open_file(parts[k]))) k++;
+    bare = k == n ? veil_open(files, sizes, n, secret, &why) : NULL;
+    if (!bare) while (k) fclose(files[--k]);
+    free(files);
+    if (why == VEIL_WRONG) { blame("incorrect passphrase", NULL); return -1; }
+    if (why == VEIL_OLD) { blame("ancient lock", NULL); return -1; }
+    if (!bare) return 0;
+    under_at = 0;
+    archive_read_set_read_callback(a, under_read);
+    archive_read_set_seek_callback(a, under_seek);
+    archive_read_set_skip_callback(a, under_skip);
+    archive_read_set_close_callback(a, under_close);
+    archive_read_set_callback_data(a, NULL);
+    r = archive_read_open1(a);
+    if (r == ARCHIVE_OK) return 1;
+    blame(veil_sure(bare) ? archive_error_string(a) : "incorrect passphrase", NULL);
+    return -1;
+}
+
 // `all` gets the size of every volume together.
 static struct archive *open_archive(int64_t *all) {
     struct archive *a = archive_read_new();
@@ -408,6 +461,8 @@ static struct archive *open_archive(int64_t *all) {
     archive_read_support_format_cpio(a);
     archive_read_support_format_ar(a);
     pc *parts[1001] = {0};
+    static int64_t sizes[1001];
+    entry_no = 0;
     size_t n = 0;
     *all = 0;
     for (; n < 1000; n++) {
@@ -423,7 +478,17 @@ static struct archive *open_archive(int64_t *all) {
             read_note(p);
         }
         *all += size;
+        sizes[n] = size;
         parts[n] = p;
+    }
+    if (secret && n) {
+        int done = unlock(a, parts, sizes, n);
+        if (done) {
+            while (n) free(parts[--n]);
+            if (done > 0) { *all = veil_size(bare); return a; }
+            archive_read_free(a);
+            return NULL;
+        }
     }
 #ifdef _WIN32
     int r = n ? archive_read_open_filenames_w(a, (const wchar_t **)parts, 262144) : ARCHIVE_FATAL;
@@ -443,22 +508,34 @@ static int next(struct archive *a, struct archive_entry **e) {
     do r = archive_read_next_header(a, e); while (r == ARCHIVE_RETRY);
     if (r == ARCHIVE_EOF) return 0;
     if (r == ARCHIVE_OK || r == ARCHIVE_WARN) {
+        entry_no++;
         if (!archive_entry_is_encrypted(*e) || job.kind == LIST || secret) return 1;
         blame("password", NULL);
         return -1;
     }
-    blame(archive_read_has_encrypted_entries(a) > 0 ? "password" : archive_error_string(a), NULL);
+    // A 7z with hidden names only shows it was the wrong password by making no sense.
+    blame(bare && !veil_sure(bare) && !entry_no ? "incorrect passphrase" : archive_read_has_encrypted_entries(a) > 0 && !secret ? "password" : archive_error_string(a), NULL);
     return -1;
 }
 
 static char block[131072];
+// Tells the RAR readers not to unpack a solid archive just to get to the next name.
+int rawr_just_listing;
+extern unsigned long crc32(unsigned long crc, const unsigned char *p, unsigned n);
 
 // Reads one file out of the archive, into `f` when there is one. 0 when that went wrong.
 static int pour(struct archive *a, FILE *f, const char *name, int64_t all) {
+    unsigned long crc = 0;
+    int again = 0;
     while (!job.stop) {
         la_ssize_t n = archive_read_data(a, block, sizeof block);
-        if (!n) return 1;
-        if (n == ARCHIVE_RETRY) continue;
+        if (!n) {
+            if (!bare || veil_good(bare, entry_no - 1, (uint32_t)crc)) return 1;
+            blame("data: crc", name);
+            return 0;
+        }
+        // Some broken files say "try again" for ever.
+        if (n == ARCHIVE_RETRY && again++ < 50) continue;
         if (n < 0) {
             char text[256];
             const char *said = archive_error_string(a);
@@ -466,6 +543,7 @@ static int pour(struct archive *a, FILE *f, const char *name, int64_t all) {
             blame(text, name);
             return 0;
         }
+        if (bare) crc = crc32(crc, (const unsigned char *)block, (unsigned)n);
         if (f && fwrite(block, 1, (size_t)n, f) != (size_t)n) { blame("no space", NULL); return 0; }
         if (all > 0) job.permille = (int)(archive_filter_bytes(a, -1) * 1000 / all);
     }
@@ -511,7 +589,7 @@ static char *place_for(const char *name) {
     return NULL;
 }
 
-// Puts one entry on disk under `into`. `twin` is an earlier file it's a copy of, or NULL. 0 when that went wrong.
+// Puts one entry on disk bare `into`. `twin` is an earlier file it's a copy of, or NULL. 0 when that went wrong.
 static int unpack(struct archive *a, struct archive_entry *e, const char *name, const char *twin, int dir, int64_t all) {
     char *full = place_for(name), *from = twin ? place_for(twin) : NULL;
     FILE *f = NULL, *source = NULL;
@@ -548,29 +626,43 @@ static int unpack(struct archive *a, struct archive_entry *e, const char *name, 
     return ok;
 }
 
-// Whether a ZIP is locked and `secret` doesn't open it. Asked before anything is written, so that being wrong leaves nothing behind.
+// Whether an archive is locked and `secret` doesn't open it. Asked before anything is written, so that being wrong leaves nothing behind.
 static int locked_out(void) {
-    size_t n = strlen(job.path);
-    if (n < 4 || job.path[n - 4] != '.' || (job.path[n - 3] | 32) != 'z' || (job.path[n - 2] | 32) != 'i' || (job.path[n - 1] | 32) != 'p') return 0;
     int64_t all = 0;
     struct archive *a = open_archive(&all);
     struct archive_entry *e;
-    int out = 0;
-    if (!a) return 0;
-    while (!job.stop && archive_read_next_header(a, &e) >= ARCHIVE_WARN && !out) {
-        if (!archive_entry_is_encrypted(e) || archive_entry_filetype(e) == AE_IFDIR || archive_entry_size(e) == 0) continue;
-        const void *bytes;
-        size_t got;
-        la_int64_t at;
-        if (!secret) { blame("password", NULL); out = 1; }
-        else if (archive_read_data_block(a, &bytes, &got, &at) < ARCHIVE_WARN) { blame("incorrect passphrase", NULL); out = 1; }
-        else break;
+    int out = 0, r = 0;
+    // `why` says what's the matter.
+    if (!a) return 1;
+    int format = 0, sure = bare && veil_sure(bare);
+    while (!job.stop && !out && !sure && (r = archive_read_next_header(a, &e)) >= ARCHIVE_WARN && r != ARCHIVE_EOF) {
+        entry_no++;
+        format = archive_format(a) & ARCHIVE_FORMAT_BASE_MASK;
+        if (format != ARCHIVE_FORMAT_ZIP && format != ARCHIVE_FORMAT_7ZIP && format != ARCHIVE_FORMAT_RAR && format != ARCHIVE_FORMAT_RAR_V5) break;
+        int shut = archive_entry_is_encrypted(e);
+        if ((!shut && !bare) || archive_entry_filetype(e) == AE_IFDIR || (archive_entry_size_is_set(e) && archive_entry_size(e) == 0)) continue;
+        if (!secret) { blame("password", NULL); out = 1; break; }
+        // Only unpacking something tells. A few megabytes of sense is enough.
+        la_ssize_t n = 0;
+        unsigned long crc = 0;
+        for (size_t had = 0; had < 8000000 && !job.stop; had += (size_t)n) {
+            if ((n = archive_read_data(a, block, sizeof block)) <= 0) break;
+            crc = crc32(crc, (const unsigned char *)block, (unsigned)n);
+        }
+        if (!n && bare && !veil_good(bare, entry_no - 1, (uint32_t)crc)) n = -1;
+        if (n < 0 && n != ARCHIVE_RETRY) { blame("incorrect passphrase", NULL); out = 1; }
+        break;
+    }
+    if (r < ARCHIVE_WARN && !out && !sure) {
+        if (bare && !entry_no) { blame("incorrect passphrase", NULL); out = 1; }
+        else if (!secret && archive_read_has_encrypted_entries(a) > 0) { blame("password", NULL); out = 1; }
     }
     archive_read_free(a);
     return out;
 }
 
 static int read_job(void) {
+    rawr_just_listing = job.kind == LIST;
     if (job.kind != LIST && locked_out()) return 0;
     int64_t all;
     struct archive *a = open_archive(&all);
@@ -726,6 +818,14 @@ static int pack_job(void) {
     struct archive_entry *e = archive_entry_new2(a);
     archive_write_set_format_zip(a);
     archive_write_set_options(a, "zip:hdrcharset=UTF-8");
+    // With a password everything in it is locked with AES-256. The names still show, as they do in any ZIP.
+    int shut = secret != NULL;
+    if (shut && (archive_write_set_options(a, "zip:encryption=aes256") != ARCHIVE_OK || archive_write_set_passphrase(a, secret) != ARCHIVE_OK)) {
+        blame("no lock", NULL);
+        archive_entry_free(e);
+        archive_write_free(a);
+        return 0;
+    }
     archive_write_set_bytes_in_last_block(a, 1);
     pc *p = native(job.path);
 #ifdef _WIN32

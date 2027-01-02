@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -181,6 +182,7 @@ static const struct { const WCHAR *key, *label, *flag; int archives; } CHOICES[]
     {L"BloodRawr.2here", L"Extract here", L"--unzip-here ", 1},
     {L"BloodRawr.3folder", L"Extract to a new folder", L"--unzip ", 1},
     {L"BloodRawr.4zip", L"Add to a ZIP", L"--zip ", 0},
+    {L"BloodRawr.5seal", L"Add to a ZIP with a password", L"--zip-locked ", 0},
 };
 static const WCHAR *PLACES[] = {L"Software\\Classes\\*\\shell\\", L"Software\\Classes\\Directory\\shell\\"};
 
@@ -220,7 +222,7 @@ static void menu_off(void) {
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"BloodRawr");
     RegDeleteTreeW(HKEY_CURRENT_USER, ABOUT);
     RegDeleteTreeW(HKEY_CURRENT_USER, KIND);
-    for (int p = 0; p < 2; p++) for (int n = -1; n < 4; n++) {
+    for (int p = 0; p < 2; p++) for (int n = -1; n < 5; n++) {
         // The first test builds had one entry that opened into the rest.
         WCHAR at[128];
         wcscpy(at, PLACES[p]); wcscat(at, n < 0 ? L"BloodRawr" : CHOICES[n].key);
@@ -235,8 +237,8 @@ static int menu_on(const WCHAR *exe) {
         wcscat(only, L"System.FileExtension:=\""); wcscat(only, ENDINGS[i]); wcscat(only, L"\"");
     }
     menu_off();
-    int ok = put_choice(1, 3, NULL, exe) && put_kinds(exe);
-    for (int n = 0; n < 4; n++) ok = ok && put_choice(0, n, only, exe);
+    int ok = put_choice(1, 3, NULL, exe) && put_choice(1, 4, NULL, exe) && put_kinds(exe);
+    for (int n = 0; n < 5; n++) ok = ok && put_choice(0, n, only, exe);
     if (!ok) menu_off();
     return ok;
 }
@@ -252,7 +254,11 @@ uint32_t blood_rawr_menu(uint32_t want) {
     if (!there && !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr", 0, KEY_READ, &first)) { RegCloseKey(first); there = 1; now[0] = 0; }
     wcscpy(icon, L"\""); wcscat(icon, exe); wcscat(icon, L"\",0");
     // It's only a download, so it gets moved about. The menu follows it.
-    if (want > 1 && (!there || !_wcsicmp(icon, now))) return there;
+    // So does one that has since grown a choice.
+    HKEY newest;
+    int whole = there && !RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\BloodRawr.5seal", 0, KEY_READ, &newest);
+    if (whole) RegCloseKey(newest);
+    if (want > 1 && (!there || (whole && !_wcsicmp(icon, now)))) return there;
     if (want) there = menu_on(exe); else { menu_off(); there = 0; }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     return there;
@@ -464,4 +470,82 @@ void blood_rawr_restart(void) {
     if (!me(exe, next, old)) return;
     wcscpy(line, L"\""); wcscat(line, exe); wcscat(line, L"\"");
     if (CreateProcessW(exe, line, NULL, NULL, FALSE, 0, NULL, NULL, &how, &it)) { CloseHandle(it.hThread); CloseHandle(it.hProcess); }
+}
+
+// ------------------------------------------------------------------ opening a file without extracting it
+
+// Somewhere of our own under the temporary folder. What's in it goes when the window does, and anything still open
+// then goes the next day.
+static WCHAR made[64][MAX_PATH];
+static int made_n;
+static void empty(const WCHAR *dir, int deep) {
+    WCHAR at[MAX_PATH * 2];
+    WIN32_FIND_DATAW f;
+    if (wcslen(dir) + 4 >= MAX_PATH || deep > 64) return;
+    wcscpy(at, dir); wcscat(at, L"\\*");
+    HANDLE h = FindFirstFileW(at, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..") || wcslen(dir) + wcslen(f.cFileName) + 2 >= MAX_PATH) continue;
+        wcscpy(at, dir); wcscat(at, L"\\"); wcscat(at, f.cFileName);
+        // Never through a link: only what's really in here.
+        if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && !(f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) empty(at, deep + 1);
+        else if (!(f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) DeleteFileW(at);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+    RemoveDirectoryW(dir);
+}
+uint64_t blood_rawr_scratch(uint8_t *out, size_t cap) {
+    WCHAR base[MAX_PATH], dir[MAX_PATH], num[12];
+    DWORD n = GetTempPathW(MAX_PATH - 64, base);
+    if (!n || n > MAX_PATH - 64 || made_n == 64) return 0;
+    for (int i = 0; i < 50; i++) {
+        uint32_t v = (uint32_t)GetTickCount64() * 2654435761u + GetCurrentProcessId() * 40503u + (uint32_t)i * 7919u + (uint32_t)made_n;
+        for (int k = 0; k < 8; k++) num[k] = L"0123456789abcdef"[v >> (k * 4) & 15];
+        num[8] = 0;
+        wcscpy(dir, base); wcscat(dir, L"BloodRawr-open-"); wcscat(dir, num);
+        if (!CreateDirectoryW(dir, NULL)) continue;
+        wcscpy(made[made_n++], dir);
+        int got = WideCharToMultiByte(CP_UTF8, 0, dir, -1, (char *)out, (int)cap, NULL, NULL);
+        return got > 0 ? (uint64_t)got - 1 : 0;
+    }
+    return 0;
+}
+void blood_rawr_tidy(void) {
+    WCHAR base[MAX_PATH], look[MAX_PATH];
+    WIN32_FIND_DATAW f;
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    uint64_t now = (uint64_t)t.dwHighDateTime << 32 | t.dwLowDateTime;
+    while (made_n) empty(made[--made_n], 0);
+    DWORD n = GetTempPathW(MAX_PATH - 64, base);
+    if (!n || n > MAX_PATH - 64) return;
+    wcscpy(look, base); wcscat(look, L"BloodRawr-open-*");
+    HANDLE h = FindFirstFileW(look, &f);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        uint64_t then = (uint64_t)f.ftCreationTime.dwHighDateTime << 32 | f.ftCreationTime.dwLowDateTime;
+        if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || f.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT || now < then + 864000000000ULL || wcslen(f.cFileName) != 23) continue;
+        wcscpy(look, base); wcscat(look, f.cFileName);
+        empty(look, 0);
+    } while (FindNextFileW(h, &f));
+    FindClose(h);
+}
+// Opens a file in whatever program it opens in.
+uint32_t blood_rawr_open(const uint8_t *path, size_t n) {
+    WCHAR wide[MAX_PATH * 2];
+    int got = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)n, wide, MAX_PATH * 2 - 1);
+    if (got <= 0) return 0;
+    wide[got] = 0;
+    WCHAR *dot = NULL;
+    for (WCHAR *p = wide; *p; p++) { if (*p == L'/') *p = L'\\'; if (*p == L'\\') dot = NULL; else if (*p == L'.') dot = p; }
+    // Windows keeps a list of what can do harm when opened. Ours isn't as long.
+    if (dot && AssocIsDangerous(dot)) return 0;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if ((INT_PTR)ShellExecuteW(NULL, NULL, wide, NULL, NULL, SW_SHOWNORMAL) == SE_ERR_NOASSOC) {
+        // Nothing opens it yet, so Windows asks what should.
+        OPENASINFO ask = {wide, NULL, OAIF_EXEC};
+        SHOpenWithDialog(NULL, &ask);
+    }
+    return 1;
 }

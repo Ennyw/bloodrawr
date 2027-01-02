@@ -17,14 +17,15 @@ pub enum Msg {
     Slide { permille: u64, page: u64 }
     Sort { by: Column }
     Find { text: str }
-    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu, Unlock, Update
+    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu, Unlock, Update, Seal
     Secret { text: str }
 }
 
 /// A job that needs a password before it can go on.
-pub struct Lock { pub path: str, pub wanted: Vec<str> = [], pub poke: bool = false, pub wrong: bool = false }
+pub struct Outer { pub open: Opened, pub inner: str, pub key: str }
+pub struct Lock { pub path: str, pub wanted: Vec<str> = [], pub poke: bool = false, pub look: bool = false, pub facts: bool = false, pub wrong: bool = false }
 
-pub enum Sheet { None, Nag, Info, Lock }
+pub enum Sheet { None, Nag, Info, Lock, Seal }
 
 /// What the engine is busy with.
 pub enum Job {
@@ -95,6 +96,16 @@ pub struct App {
     /// What the engine was last asked to get into, in case it's locked, and the password being typed.
     pub lock: Option<Lock> = .None
     pub typed: str = ""
+    /// The password of the archive that's open, for as long as it is.
+    pub key: str = ""
+    /// What's waiting to go into a ZIP with a password.
+    pub sealing: Vec<str> = []
+    /// Where a file from inside an archive is being put, to be opened from there.
+    pub taste: str = ""
+    /// The archives the open one was found in, outermost first, to go back up to.
+    pub outers: Vec<Outer> = []
+    /// Whether the archive being read came out of the open one.
+    pub under: bool = false
     /// Archives still to unpack after this one, and how many have been.
     pub left: Vec<str> = []
     pub through: u64 = 0
@@ -230,6 +241,7 @@ pub fn go(mut s: App, dir: str) needs { Native } {
 }
 
 priv fn fresh(mut s: App) needs { Native } {
+    if s.open.is_none() { s.key = ""; s.outers = [] }
     s.find = ""
     s.cursor = 0
     s.top = 0
@@ -246,7 +258,11 @@ pub fn go_up(mut s: App) needs { Native } {
         fresh(mut s)
         return
     }
-    if s.open.is_some() { go(mut s, s.dir.clone()); return }
+    if s.open.is_some() {
+        if s.outers.is_empty() { go(mut s, s.dir.clone()); return }
+        try { let o = s.outers.pop()?; s.open = .Some(o.open); s.inner = o.inner; s.key = o.key; fresh(mut s) } catch { _ => {} }
+        return
+    }
     if s.dir == "" || s.dir == "/" { return }
     let n = s.dir.len()
     if std.os.windows() && n <= 3 && s.dir.byte(1) == ':' { go(mut s, ""); return }
@@ -255,6 +271,13 @@ pub fn go_up(mut s: App) needs { Native } {
 
 /// Starts reading an archive, to show what's in it. True while there's waiting to do.
 pub fn load(mut s: App, path: str, facts: bool) -> bool needs { Native } {
+    forget(mut s)
+    s.under = false
+    look_again(mut s, path, facts)
+}
+
+priv fn look_again(mut s: App, path: str, facts: bool) -> bool needs { Native } {
+    s.lock = .Some(Lock { path: path.clone(), look: true, facts: facts })
     let going = start(.List, path, "", [])
     begin(mut s, going, .Peek { path: path.clone(), facts: facts }, "Sniffing it...")
 }
@@ -285,6 +308,11 @@ priv fn begin(mut s: App, going: bool, move job: Job, text: str) -> bool needs {
 
 /// Starts making a ZIP. True while there's waiting to do.
 pub fn pack(mut s: App, paths: Vec<str>) -> bool needs { Native } {
+    forget(mut s)
+    squash_up(mut s, paths)
+}
+
+priv fn squash_up(mut s: App, paths: Vec<str>) -> bool needs { Native } {
     for p in paths { if leaf(p) == "" { complain(mut s, "A whole drive? Get help."); return false } }
     let stem = if paths.len() == 1 { leaf(paths[0]) } else { "Archive" }
     let out = free_path(folder_of(paths[0]), stem, ".zip")
@@ -324,6 +352,7 @@ pub fn unpack(mut s: App) -> bool needs { Native } {
     if s.open is .Some(o) {
         let path = o.path.clone()
         let wanted = chosen(s)
+        recall(mut s)
         return unpack_one(mut s, path, wanted)
     }
     let all = archives(s)
@@ -339,6 +368,12 @@ priv fn forget(mut s: App) needs { Native } {
     Native.secret(std.bytes.of_str(""), size_of(""))
 }
 
+/// The password that just worked on the open archive, so it only has to be typed once.
+priv fn keep(mut s: App) { if s.open.is_some() && s.typed != "" { s.key = s.typed.clone() } }
+
+/// An open archive has told us its password already.
+priv fn recall(mut s: App) needs { Native } { if s.key != "" { Native.secret(std.bytes.of_str(s.key), size_of(s.key)) } }
+
 /// Has another go at a locked job, with the password that was typed.
 priv fn unlock(mut s: App) -> bool needs { Native } {
     let .Some(k) = s.lock else { return false }
@@ -346,9 +381,11 @@ priv fn unlock(mut s: App) -> bool needs { Native } {
     let path = k.path.clone()
     let wanted = k.wanted.clone()
     let poke = k.poke
+    let look = k.look
+    let facts = k.facts
     Native.secret(std.bytes.of_str(s.typed), size_of(s.typed))
     s.sheet = .None
-    if poke { test_one(mut s, path) } else { unpack_one(mut s, path, wanted) }
+    if look { look_again(mut s, path, facts) } else if poke { test_one(mut s, path) } else { unpack_one(mut s, path, wanted) }
 }
 
 priv fn test_one(mut s: App, path: str) -> bool needs { Native } {
@@ -359,7 +396,8 @@ priv fn test_one(mut s: App, path: str) -> bool needs { Native } {
 
 priv fn unpack_one(mut s: App, path: str, wanted: Vec<str>) -> bool needs { Native } {
     s.lock = .Some(Lock { path: path.clone(), wanted: wanted.clone() })
-    let into = if s.beside { folder_of(path) } else { free_path(folder_of(path), stem_of(leaf(path)), "") }
+    let home = if s.open.is_some() { s.dir.clone() } else { folder_of(path) }
+    let into = if s.beside { home } else { free_path(home, stem_of(leaf(path)), "") }
     let going = start(.Extract, path, into, wanted)
     begin(mut s, going, .Unpack { into: into }, if s.left.is_empty() { "Draining it..." } else { "Draining it, ${s.left.len()} to go..." })
 }
@@ -374,6 +412,7 @@ pub fn check(mut s: App) -> bool needs { Native } {
         path = all[0].clone()
     }
     forget(mut s)
+    if s.open.is_some() { recall(mut s) }
     test_one(mut s, path)
 }
 
@@ -387,10 +426,13 @@ pub fn step(mut s: App) -> bool needs { Native } {
     if now == 0 { return true }
     let job = std.mem.replace(mut s.job, .Idle)
     if now != 1 {
-        // A locked ZIP waits for its password, and so does everything after it.
-        if now == 2 && locked(complaint()) && s.lock is .Some(k) && ending(k.path) == ".zip" {
+        // A locked archive waits for its password, and so does everything after it.
+        if now == 2 && locked(complaint()) && s.lock is .Some(k) && lockable(k.path) {
             let wrong = s.typed != ""
-            s.lock = .Some(Lock { path: k.path.clone(), wanted: k.wanted.clone(), poke: k.poke, wrong: wrong })
+            let held = Lock { path: k.path.clone(), wanted: k.wanted.clone(), poke: k.poke, look: k.look, facts: k.facts, wrong: wrong }
+            let home = if k.look && s.open.is_none() { folder_of(k.path) } else { s.dir.clone() }
+            if s.dir != home { go(mut s, home) }
+            s.lock = .Some(held)
             s.typed = ""
             s.sheet = .Lock
             complain(mut s, if wrong { "Still locked." } else { "It's locked." })
@@ -398,6 +440,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
         }
         s.left = []
         forget(mut s)
+        s.taste = ""
         let made = if job is .Unpack { into } && at_path(into) == 2 { into.clone() } else { "" }
         if job is .Peek { path, .. } && s.open.is_none() && s.dir != folder_of(path) { go(mut s, folder_of(path)) } else if s.open.is_none() { refresh(mut s) }
         if now == 3 {
@@ -409,15 +452,22 @@ pub fn step(mut s: App) -> bool needs { Native } {
     match move job {
         .Idle => {}
         .Peek { path, facts } => {
-            s.open = .Some(contents(path))
+            let was = std.mem.replace(mut s.open, .Some(contents(path)))
+            if !s.under { s.outers = [] } else if was is .Some(o) { s.outers.push(Outer { open: o, inner: s.inner.clone(), key: s.key.clone() }) }
             s.inner = ""
-            s.dir = folder_of(path)
+            let word = s.typed.clone()
+            forget(mut s)
+            s.key = word
+            // One from inside another is only in a temporary folder, which is no place to leave things.
+            if s.outers.is_empty() { s.dir = folder_of(path) }
             fresh(mut s)
             if facts { s.sheet = .Info }
         }
-        .Check => { forget(mut s); say(mut s, FINE); s.gulp = 12 }
+        .Check => { keep(mut s); forget(mut s); say(mut s, FINE); s.gulp = 12 }
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
         .Unpack { into } => {
+            keep(mut s)
+            if s.taste != "" { return tasted(mut s) }
             s.through += 1
             if !s.left.is_empty() {
                 let next = s.left.pop() ?? ""
@@ -427,6 +477,40 @@ pub fn step(mut s: App) -> bool needs { Native } {
         }
     }
     false
+}
+
+/// Opens the file that was just taken out of an archive, or looks inside when that's an archive too.
+priv fn tasted(mut s: App) -> bool needs { Native } {
+    let path = std.mem.replace(mut s.taste, "")
+    forget(mut s)
+    say(mut s, "")
+    if at_path(path) != 1 { complain(mut s, "I can't open one with a name like that. Extract it instead."); return false }
+    if is_archive(path) { s.under = true; return look_again(mut s, path, false) }
+    if Native.open(std.bytes.of_str(path), size_of(path)) == 0 { complain(mut s, NO_RUN); return false }
+    say(mut s, "Opened a copy of ${leaf(path)}. Changes to it won't go back in")
+    s.gulp = 4
+    false
+}
+
+const NO_RUN: str = "That one's a program. Extract it first, if you trust it."
+
+/// Takes one file out to somewhere temporary, to open it.
+priv fn taste(mut s: App, inner: str) -> bool needs { Native } {
+    let .Some(o) = s.open else { return false }
+    let from = o.path.clone()
+    if runs(leaf(inner)) { complain(mut s, NO_RUN); return false }
+    for part in inner.replace("\\", "/").split("/") { if part == ".." || (std.os.windows() && part.contains(":")) { complain(mut s, "I don't like the look of that name. I'm not opening it."); return false } }
+    let room = Vec.filled<u8>(4096, 0)
+    let n = Native.scratch(mut room.items.slice_mut(0, 4096), std.ffi.CSize.from_u64(4096))
+    let into = plain(room.view_of()[0..n])
+    if into == "" { complain(mut s, "${boss()} won't give me anywhere to put it."); return false }
+    forget(mut s)
+    recall(mut s)
+    s.taste = join(into, inner)
+    s.left = []
+    s.lock = .Some(Lock { path: from.clone(), wanted: [inner.clone()] })
+    let going = start(.Extract, from, into, [inner.clone()])
+    begin(mut s, going, .Unpack { into: into }, "Having a taste...")
 }
 
 /// Shows what was made, and picks it out in the list when it's there.
@@ -450,7 +534,7 @@ pub fn open_row(mut s: App, at: u64) -> bool needs { Native } {
     let r = s.rows[at].clone()
     if r.up { go_up(mut s); return false }
     if s.open.is_some() {
-        if r.dir { s.inner = "${r.path}/"; fresh(mut s) } else { complain(mut s, "Extract it first, then open it.") }
+        if r.dir { s.inner = "${r.path}/"; fresh(mut s) } else { return taste(mut s, r.path) }
         return false
     }
     if r.dir { go(mut s, r.path); return false }
@@ -532,7 +616,7 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     for i in 1..got.len() {
         let name = leaf(got[i])
         let stem = stem_of(name)
-        if got[0] != "?zip" && stem.len() + ending(name).len() < name.len() {
+        if got[0] != "?zip" && got[0] != "?seal" && stem.len() + ending(name).len() < name.len() {
             if seen.lookup(stem).is_some() { continue }
             seen.insert(stem, true)
         }
@@ -541,6 +625,7 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     if paths.is_empty() { complain(mut s, "Nothing to do. My favourite."); return false }
     go(mut s, folder_of(paths[0]))
     if got[0] == "?zip" { return pack(mut s, paths) }
+    if got[0] == "?seal" { seal(mut s, paths); return false }
     s.beside = got[0] == "?here"
     s.through = 0
     s.left = []
@@ -548,10 +633,17 @@ pub fn errand(mut s: App, got: Vec<str>) -> bool needs { Native } {
     unpack_one(mut s, paths[0], [])
 }
 
+/// Asks for a password to put on a new ZIP.
+priv fn seal(mut s: App, paths: Vec<str>) needs { Native } {
+    forget(mut s)
+    s.sealing = paths.clone()
+    s.sheet = .Seal
+}
+
 /// What the right-click menu starts it with, as the first line of an errand.
 priv fn errand_of(args: Vec<str>) -> str {
     if args.len() < 2 { return "" }
-    match args[0] { "--unzip-here" => "?here", "--unzip" => "?folder", "--zip" => "?zip", _ => "" }
+    match args[0] { "--unzip-here" => "?here", "--unzip" => "?folder", "--zip" => "?zip", "--zip-locked" => "?seal", _ => "" }
 }
 
 /// Everything the window can ask for. True when there is a job with steps to run.
@@ -629,18 +721,32 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
         .Close => {
-            if s.sheet is .Lock { s.left = []; forget(mut s); say(mut s, "Stopped. Fine, it can keep its secrets.") }
+            if s.sheet is .Lock || s.sheet is .Seal { s.left = []; s.taste = ""; s.sealing = []; forget(mut s); say(mut s, if s.sheet is .Seal { "Stopped. No secrets today, then." } else { "Stopped. Fine, it can keep its secrets." }) }
             s.sheet = .None
         }
         .Update => if !busy(s) { renew(mut s) }
         .Secret { text } => s.typed = text
-        .Unlock => return unlock(mut s)
+        .Unlock => {
+            if !(s.sheet is .Seal) { return unlock(mut s) }
+            if s.typed == "" || busy(s) { return false }
+            Native.secret(std.bytes.of_str(s.typed), size_of(s.typed))
+            s.typed = ""
+            s.sheet = .None
+            let paths = std.mem.replace(mut s.sealing, [])
+            return squash_up(mut s, paths)
+        }
+        .Seal => {
+            if busy(s) { return false }
+            let paths = chosen(s)
+            if s.open.is_some() || paths.is_empty() { complain(mut s, "Pick what goes in it first."); return false }
+            seal(mut s, paths)
+        }
         .Menu => {
             s.menu = Native.menu(if s.menu == 1 { 0 } else { 1 })
             say(mut s, if s.menu == 1 { "Right-click any file and I'll be there. To double-click archives, pick me under Open with" } else { "I've packed my things and left Windows" })
         }
         .Trial => { s.refused = false; s.joke += 1; s.sheet = .Nag }
-        .Escape => if s.sheet is .Lock { return act(mut s, .Close) } else if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
+        .Escape => if s.sheet is .Lock || s.sheet is .Seal { return act(mut s, .Close) } else if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
     }
     false
 }
@@ -671,6 +777,9 @@ pub extern service Native {
     fn update(want: u32, @ptr version: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_update";
     fn newest(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_newest";
     fn restart() = "blood_rawr_restart";
+    fn scratch(@ptr mut out: [u8], cap: std.ffi.CSize) -> u64 = "blood_rawr_scratch";
+    fn tidy() = "blood_rawr_tidy";
+    fn open(@ptr path: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_open";
     fn menu(want: u32) -> u32 = "blood_rawr_menu";
     fn gather(@ptr text: [u8], n: std.ffi.CSize) -> u32 = "blood_rawr_gather";
     fn zone(unix_seconds: i64) -> i64 = "blood_rawr_zone";
@@ -702,6 +811,7 @@ priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
     if after(args, "--pick") is .Some(list) {
         for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
     }
+    if args.contains("--seal") { s.sealing = chosen(s); s.sheet = .Seal }
     if args.contains("--lock") { s.lock = .Some(Lock { path: at.clone() }); s.sheet = .Lock }
     if args.contains("--newer") { s.update = 3; s.newest = "2.1" }
     if args.contains("--menu") { s.menu = 0 }
@@ -738,12 +848,17 @@ pub fn main() -> u8 {
         Native.start(std.bytes.of_str(given), size_of(given))
         let (w, h) = if errand != "" { (640.0f32, 480.0f32) } else { (1000.0f32, 700.0f32) }
         let code = ui.app.run("BloodRawr", w, h, move s, draw) { mut s, move msg, mut cmds =>
+            let asking = s.sheet is .Lock || s.sheet is .Seal
             if on(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
             if finished_errand(s) || s.leave { cmds.quit() }
+            // Straight to typing.
+            let asks = s.sheet is .Lock || s.sheet is .Seal
+            if asks && !asking { cmds.focus(ui.key("root").child("sheet").child("in").child("secret")) }
         }
         // Closing the window stops a job, and gives it a moment to tidy up.
         Native.stop()
         let _ = Native.state(3000)
+        Native.tidy()
         if code == 2 {
             let sorry = "BloodRawr couldn't open a window. Updating your graphics driver usually fixes this."
             Native.alert(std.bytes.of_str(sorry), std.ffi.CSize.from_u64(sorry.len()))

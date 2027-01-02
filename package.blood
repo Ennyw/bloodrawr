@@ -20,6 +20,7 @@ Package {
             c_sources: [
                 "native/unpack.c",
                 "native/crypto.c",
+                "native/locked.c",
                 "native/vendor/archive/archive_read_support_filter_compress.c",
                 "native/vendor/archive/archive_read_support_filter_zstd.c",
                 "native/vendor/archive/archive_read_support_format_ar.c",
@@ -145,7 +146,7 @@ Package {
         windows: Link {
             c_sources: ["native/win.c"]
             c_flags: ["-std=gnu17", "-w", "-Oz", "-DHAVE_CONFIG_H", "-DLIBARCHIVE_STATIC", "-DLZMA_API_STATIC", "-DBZ_NO_STDIO", "-DDYNAMIC_CRC_TABLE", "-DBUILDFIXED", "-DHAVE_ZSTD_H=1", "-DHAVE_LIBZSTD=1", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_STRIP_ERROR_STRINGS=1", "-DRAWR_CRYPTO"]
-            libs: ["shell32", "user32", "advapi32", "winhttp"]
+            libs: ["shell32", "user32", "advapi32", "winhttp", "shlwapi", "ole32", "bcrypt"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

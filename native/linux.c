@@ -1,6 +1,7 @@
 // What Blood's window can't do on Linux yet: a file picker, showing a file in its folder, files dragged in, and
 // the files the app was opened with. Pickers belong to the desktop, so this asks KDE's or GNOME's for one.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -428,3 +429,41 @@ uint32_t blood_rawr_update(uint32_t want, const uint8_t *version, size_t len) {
 }
 uint64_t blood_rawr_newest(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 void blood_rawr_restart(void) {}
+
+// Somewhere of our own to put a file that's only being opened. It goes when the window does.
+static char *made[64];
+static int made_n;
+static void empty(const char *dir, int deep) {
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    if (!d || deep > 64) { if (d) closedir(d); return; }
+    while ((e = readdir(d))) {
+        char *at = NULL;
+        struct stat s;
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || asprintf(&at, "%s/%s", dir, e->d_name) < 0) continue;
+        if (!lstat(at, &s) && S_ISDIR(s.st_mode)) empty(at, deep + 1); else unlink(at);
+        free(at);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+uint64_t blood_rawr_scratch(uint8_t *out, size_t cap) {
+    const char *base = getenv("TMPDIR");
+    char *dir = NULL;
+    if (made_n == 64 || asprintf(&dir, "%s/BloodRawr-open-XXXXXX", base && *base ? base : "/tmp") < 0) return 0;
+    size_t n = strlen(dir);
+    if (n > cap || !mkdtemp(dir)) { free(dir); return 0; }
+    memcpy(out, dir, n);
+    made[made_n++] = dir;
+    return n;
+}
+void blood_rawr_tidy(void) { while (made_n) { empty(made[--made_n], 0); free(made[made_n]); } }
+uint32_t blood_rawr_open(const uint8_t *path, size_t n) {
+    char *p = copy(path, n);
+    if (!p) return 0;
+    pid_t kid = fork();
+    if (!kid) { if (!fork()) { execlp("xdg-open", "xdg-open", p, (char *)NULL); _exit(1); } _exit(0); }
+    if (kid > 0) waitpid(kid, NULL, 0);
+    free(p);
+    return kid > 0;
+}

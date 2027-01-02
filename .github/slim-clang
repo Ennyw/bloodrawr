@@ -1,0 +1,6 @@
+#!/bin/bash
+# C from Blood's own toolkit gets built for size; unused parts are dropped at link time.
+link=(-Wl,--gc-sections -Wl,--icf=all); tail=(-lm -ldl -lpthread -lgcc_s -lgcc); out=()
+for a in "$@"; do case "$a" in -c|-E|-S|-fsyntax-only|--version|-v|-dump*|-print*|--) link=(); tail=();; esac; done
+case " $* " in *.c\ *|*.c) for a in "$@"; do case "$a" in -O[123s]) out+=(-Oz);; *) out+=("$a");; esac; done;; *) out=("$@");; esac
+exec clang-19 -Wno-unused-command-line-argument -DUI_LINUX_HAS_WGPU=1 -ffunction-sections -fdata-sections -I"$HOME/slim/include" -L"$HOME/slim/lib" "${link[@]}" "${out[@]}" "${tail[@]}"

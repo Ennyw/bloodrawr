@@ -225,9 +225,11 @@ uint64_t blood_rawr_kind(uint8_t *out, size_t cap) {
 int64_t blood_rawr_read(uint8_t *out, size_t cap) {
     if (!depth) return -1;
     size_t got = 0;
+    int again = 0;
     while (got < cap) {
         la_ssize_t n = archive_read_data(deck[depth - 1].a, out + got, cap - got);
-        if (n == ARCHIVE_RETRY) continue;
+        // Some broken files say "try again" for ever.
+        if (n == ARCHIVE_RETRY && again++ < 50) continue;
         if (n < 0) {
             if (got) break;
             struct archive *a = deck[depth - 1].a;

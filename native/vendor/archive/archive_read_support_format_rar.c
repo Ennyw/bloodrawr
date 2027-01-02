@@ -217,6 +217,8 @@ struct lzss
   unsigned char *window;
   int mask;
   int64_t position;
+  /* BloodRawr: where in the window the current file begins, in a solid archive. */
+  int64_t base;
 };
 
 struct data_block_offsets
@@ -353,6 +355,11 @@ struct rar
   unsigned int numlowoffsetrepeats;
   char start_new_table;
 
+  /* BloodRawr: whether this file's own end mark has been read, and whether the files
+   * before it in a solid archive weren't all unpacked. */
+  char file_ended;
+  char solid_lost;
+
   /* Filters */
   struct rar_filters filters;
 
@@ -393,6 +400,9 @@ struct rar
    */
   int has_encrypted_entries;
 };
+
+/* BloodRawr: set while only the names are wanted. */
+extern int rawr_just_listing;
 
 static int archive_read_support_format_rar_capabilities(struct archive_read *);
 static int archive_read_format_rar_has_encrypted_entries(struct archive_read *);
@@ -448,6 +458,12 @@ static uint32_t membr_next_rarvm_number(struct memory_bit_reader *br);
 static inline uint32_t membr_bits(struct memory_bit_reader *br, int bits);
 static int membr_fill(struct memory_bit_reader *br, int bits);
 static int read_filter(struct archive_read *, int64_t *);
+static int
+ppmd_symbol(struct rar *rar)
+{
+  return __archive_ppmd7_functions.Ppmd7_DecodeSymbol(&rar->ppmd7_context,
+    &rar->range_dec.p);
+}
 static int rar_decode_byte(struct archive_read*, uint8_t *);
 static int execute_filter(struct archive_read*, struct rar_filter *,
                           struct rar_virtual_machine *, size_t);
@@ -644,7 +660,7 @@ lzss_size(struct lzss *lzss)
 static inline int
 lzss_offset_for_position(struct lzss *lzss, int64_t pos)
 {
-  return (int)(pos & lzss->mask);
+  return (int)((pos + lzss->base) & lzss->mask);
 }
 
 static inline unsigned char *
@@ -1119,6 +1135,14 @@ archive_read_format_rar_read_data(struct archive_read *a, const void **buff,
   }
 
   *buff = NULL;
+  /* BloodRawr: what was only stored ended here without anybody looking at its checksum. */
+  if (!rar->entry_eof && rar->compression_method == COMPRESS_METHOD_STORE &&
+      rar->unp_size > 0 && rar->offset == rar->unp_size &&
+      rar->offset_seek == rar->unp_size && rar->file_crc != rar->crc_calculated &&
+      !(rar->main_flags & MHD_VOLUME && rar->file_flags & FHD_SPLIT_AFTER)) {
+    archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT, "File CRC error");
+    return (ARCHIVE_FAILED);
+  }
   if (rar->entry_eof || rar->offset_seek >= rar->unp_size) {
     *size = 0;
     *offset = rar->offset;
@@ -1136,8 +1160,16 @@ archive_read_format_rar_read_data(struct archive_read *a, const void **buff,
   case COMPRESS_METHOD_NORMAL:
   case COMPRESS_METHOD_GOOD:
   case COMPRESS_METHOD_BEST:
+    if (rar->solid_lost) {
+      archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+                        "An earlier file this one needs is damaged");
+      return (ARCHIVE_FAILED);
+    }
     ret = read_data_compressed(a, buff, size, offset, 0);
-    if (ret != ARCHIVE_OK && ret != ARCHIVE_WARN) {
+    if (ret != ARCHIVE_OK && ret != ARCHIVE_WARN && ret != ARCHIVE_EOF)
+      rar->solid_lost = 1;
+    if (ret != ARCHIVE_OK && ret != ARCHIVE_WARN &&
+        !(ret == ARCHIVE_EOF && rar->main_flags & MHD_SOLID)) {
       __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
       rar->start_new_table = 1;
       rar->ppmd_valid = 0;
@@ -1159,6 +1191,27 @@ archive_read_format_rar_read_data_skip(struct archive_read *a)
   struct rar *rar = a->format->data;
   int64_t bytes_skipped;
   int ret;
+
+  /* BloodRawr: what comes after needs this one, so it's unpacked all the same. */
+  if (rar->main_flags & MHD_SOLID && !rar->entry_eof && !rar->solid_lost &&
+      rar->compression_method > COMPRESS_METHOD_STORE && rar->bytes_remaining > 0)
+  {
+    if (rawr_just_listing)
+      rar->solid_lost = 1;
+    else
+    {
+      const void *b;
+      size_t n;
+      int64_t o;
+      do
+        ret = archive_read_format_rar_read_data(a, &b, &n, &o);
+      while (ret == ARCHIVE_OK || ret == ARCHIVE_WARN);
+      if (ret == ARCHIVE_FATAL)
+        return (ret);
+      if (ret != ARCHIVE_EOF)
+        rar->solid_lost = 1;
+    }
+  }
 
   if (rar->bytes_unconsumed > 0) {
       /* Consume as much as the decompressor actually used. */
@@ -1415,7 +1468,6 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   crc32_computed = __archive_crc32(0, p + 2, 7 - 2);
   __archive_read_consume(a, 7);
 
-  if (!(rar->file_flags & FHD_SOLID))
   {
     rar->compression_method = 0;
     rar->packed_size = 0;
@@ -1434,12 +1486,6 @@ read_header(struct archive_read *a, struct archive_entry *entry,
     rar->mnsec = 0;
     rar->arctime = 0;
     rar->arcnsec = 0;
-  }
-  else
-  {
-    archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                      "RAR solid archive support unavailable");
-    return (ARCHIVE_FATAL);
   }
 
   if ((h = __archive_read_ahead(a, (size_t)header_size - 7, NULL)) == NULL)
@@ -1814,9 +1860,20 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   }
 
   rar->bytes_uncopied = rar->bytes_unconsumed = 0;
+  /* BloodRawr: in a solid archive a file carries on from the one before. */
+  int solid = (rar->file_flags & FHD_SOLID) && rar->lzss.window != NULL;
+  if (solid)
+    rar->lzss.base = (rar->lzss.base + rar->lzss.position) & rar->lzss.mask;
+  else
+  {
+    rar->lzss.base = 0;
+    rar->solid_lost = 0;
+  }
+  rar->file_ended = 0;
   rar->lzss.position = rar->offset = 0;
   rar->offset_seek = 0;
-  rar->dictionary_size = 0;
+  if (!solid)
+    rar->dictionary_size = 0;
   rar->offset_outgoing = 0;
   rar->br.cache_avail = 0;
   rar->br.avail_in = 0;
@@ -1824,15 +1881,32 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   rar->crc_calculated = 0;
   rar->entry_eof = 0;
   rar->valid = 1;
-  rar->is_ppmd_block = 0;
-  rar->start_new_table = 1;
+  if (!solid)
+  {
+    rar->is_ppmd_block = 0;
+    rar->start_new_table = 1;
+  }
   free(rar->unp_buffer);
   rar->unp_buffer = NULL;
   rar->unp_offset = 0;
   rar->unp_buffer_size = UNP_BUFFER_SIZE;
-  memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
-  __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
-  rar->ppmd_valid = rar->ppmd_eod = 0;
+  if (!solid)
+  {
+    memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
+    memset(rar->oldoffset, 0, sizeof(rar->oldoffset));
+    rar->lastlength = rar->lastoffset = 0;
+    __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
+    rar->ppmd_valid = 0;
+    rar->ppmd_escape = 2;
+    delete_program_code(rar->filters.progs);
+    rar->filters.progs = NULL;
+    rar->filters.lastfilternum = 0;
+  }
+  rar->ppmd_eod = 0;
+  delete_filter(rar->filters.stack);
+  rar->filters.stack = NULL;
+  rar->filters.bytes_ready = 0;
+  rar->filters.lastend = 0;
   rar->filters.filterstart = INT64_MAX;
 
   archive_entry_set_mtime(entry, rar->mtime, rar->mnsec);
@@ -2053,6 +2127,31 @@ read_data_stored(struct archive_read *a, const void **buff, size_t *size,
   return (ARCHIVE_OK);
 }
 
+/*
+ * BloodRawr: reads as far as a file's own end mark. All of the file is out by then, but in a solid archive the mark says
+ * how the next one starts.
+ */
+static int
+read_end_mark(struct archive_read *a)
+{
+  struct rar *rar = a->format->data;
+  int64_t end;
+  int tries;
+
+  for (tries = 0; tries < 100 && !rar->file_ended; tries++)
+  {
+    if (!rar->br.next_in && rar_br_preparation(a, &(rar->br)) < ARCHIVE_WARN)
+      return (0);
+    if (rar->start_new_table && parse_codes(a) < ARCHIVE_WARN)
+      return (0);
+    end = lzss_position(&rar->lzss) + 1;
+    if (expand(a, &end) != ARCHIVE_OK ||
+        lzss_position(&rar->lzss) > rar->unp_size)
+      return (0);
+  }
+  return (rar->file_ended);
+}
+
 static int
 read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
                      int64_t *offset, size_t looper)
@@ -2063,7 +2162,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
   struct rar *rar = a->format->data;
   int64_t start, end;
   size_t bs;
-  int ret = (ARCHIVE_OK), sym, code, lzss_offset, length, i;
+  int ret = (ARCHIVE_OK);
 
   do {
     if (!rar->valid)
@@ -2095,7 +2194,8 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
       goto ending_block;
     }
 
-    if (rar->ppmd_eod ||
+    if ((rar->ppmd_eod && rar->bytes_uncopied == 0 &&
+        rar->filters.lastend != rar->filters.filterstart) ||
        (rar->dictionary_size && rar->offset >= rar->unp_size))
     {
       if (rar->unp_offset > 0) {
@@ -2122,11 +2222,13 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         return (ARCHIVE_FAILED);
 #endif
       }
+      if (rar->main_flags & MHD_SOLID && !rar->file_ended && !read_end_mark(a))
+        rar->solid_lost = 1;
       rar->entry_eof = 1;
       return (ARCHIVE_EOF);
     }
 
-    if (!rar->is_ppmd_block && rar->dictionary_size && rar->bytes_uncopied > 0)
+    if (rar->dictionary_size && rar->bytes_uncopied > 0)
     {
       if (rar->bytes_uncopied > (rar->unp_buffer_size - rar->unp_offset))
         bs = rar->unp_buffer_size - rar->unp_offset;
@@ -2163,102 +2265,21 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
     if (rar->start_new_table && ((ret = parse_codes(a)) < (ARCHIVE_WARN)))
       return (ret);
 
-    if (rar->is_ppmd_block)
-    {
-      if ((sym = __archive_ppmd7_functions.Ppmd7_DecodeSymbol(
-        &rar->ppmd7_context, &rar->range_dec.p)) < 0)
-      {
-        archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                          "Invalid symbol");
-        return (ARCHIVE_FAILED);
-      }
-      if(sym != rar->ppmd_escape)
-      {
-        lzss_emit_literal(rar, sym);
-        rar->bytes_uncopied++;
-      }
-      else
-      {
-        if ((code = __archive_ppmd7_functions.Ppmd7_DecodeSymbol(
-          &rar->ppmd7_context, &rar->range_dec.p)) < 0)
-        {
-          archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                            "Invalid symbol");
-          return (ARCHIVE_FAILED);
-        }
-
-        switch(code)
-        {
-          case 0:
-            rar->start_new_table = 1;
-            return read_data_compressed(a, buff, size, offset, looper);
-
-          case 2:
-            rar->ppmd_eod = 1;/* End Of ppmd Data. */
-            continue;
-
-          case 3:
-            archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-                              "Parsing filters is unsupported");
-            return (ARCHIVE_FAILED);
-
-          case 4:
-            lzss_offset = 0;
-            for (i = 2; i >= 0; i--)
-            {
-              if ((code = __archive_ppmd7_functions.Ppmd7_DecodeSymbol(
-                &rar->ppmd7_context, &rar->range_dec.p)) < 0)
-              {
-                archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                                  "Invalid symbol");
-                return (ARCHIVE_FAILED);
-              }
-              lzss_offset |= code << (i * 8);
-            }
-            if ((length = __archive_ppmd7_functions.Ppmd7_DecodeSymbol(
-              &rar->ppmd7_context, &rar->range_dec.p)) < 0)
-            {
-              archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                                "Invalid symbol");
-              return (ARCHIVE_FAILED);
-            }
-            lzss_emit_match(rar, lzss_offset + 2, length + 32);
-            rar->bytes_uncopied += length + 32;
-            break;
-
-          case 5:
-            if ((length = __archive_ppmd7_functions.Ppmd7_DecodeSymbol(
-              &rar->ppmd7_context, &rar->range_dec.p)) < 0)
-            {
-              archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                                "Invalid symbol");
-              return (ARCHIVE_FAILED);
-            }
-            lzss_emit_match(rar, 1, length + 4);
-            rar->bytes_uncopied += length + 4;
-            break;
-
-         default:
-           lzss_emit_literal(rar, sym);
-           rar->bytes_uncopied++;
-        }
-      }
-    }
-    else
+    /* BloodRawr: expand() reads both kinds of block, as filters can be on either. */
     {
       start = rar->offset;
       end = start + rar->dictionary_size;
 
       /* We don't want to overflow the window and overwrite data that we write
        * at 'start'. Therefore, reduce the end length by the maximum match size,
-       * which is 260 bytes. You can compute this maximum by looking at the
+       * which is 287 bytes, from a match inside PPMd data, and 260 elsewhere. You can compute this maximum by looking at the
        * definition of 'expand', in particular when 'symbol >= 271'. */
       /* NOTE: It's possible for 'dictionary_size' to be less than this 260
        * value, however that will only be the case when 'unp_size' is small,
        * which should only happen when the entry size is small and there's no
        * risk of overflowing the buffer */
-      if (rar->dictionary_size > 260) {
-        end -= 260;
+      if (rar->dictionary_size > 300) {
+        end -= 300;
       }
 
       if (rar->filters.filterstart < end) {
@@ -2271,6 +2292,8 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
 
       rar->bytes_uncopied = end - start;
       rar->filters.lastend = end;
+      if (rar->bytes_uncopied == 0 && rar->ppmd_eod)
+        continue;
       if (rar->filters.lastend != rar->filters.filterstart && rar->bytes_uncopied == 0) {
           /* Broken RAR files cause this case.
           * NOTE: If this case were possible on a normal RAR file
@@ -2345,11 +2368,10 @@ parse_codes(struct archive_read *a)
     {
       if (!rar_br_read_ahead(a, br, 8))
         goto truncated_data;
-      rar->ppmd_escape = rar->ppmd7_context.InitEsc = rar_br_bits(br, 8);
+      rar->ppmd_escape = rar_br_bits(br, 8);
       rar_br_consume(br, 8);
     }
-    else
-      rar->ppmd_escape = 2;
+    /* BloodRawr: otherwise it stays what it was. */
 
     if (ppmd_flags & 0x20)
     {
@@ -2553,7 +2575,11 @@ parse_codes(struct archive_read *a)
       return (r);
   }
 
-  if (!rar->dictionary_size || !rar->lzss.window ||
+  /* BloodRawr: a solid archive needs the whole window from the start, and never cleared. */
+  if (rar->main_flags & MHD_SOLID && rar->lzss.window &&
+      rar->lzss.mask + 1 == DICTIONARY_MAX_SIZE)
+    rar->dictionary_size = DICTIONARY_MAX_SIZE;
+  else if (!rar->dictionary_size || !rar->lzss.window ||
       (unsigned int)(rar->lzss.mask + 1) < rar->dictionary_size)
   {
     /* Seems as though dictionary sizes are not used. Even so, minimize
@@ -2562,7 +2588,7 @@ parse_codes(struct archive_read *a)
     void *new_window;
     unsigned int new_size;
 
-    if (rar->unp_size >= DICTIONARY_MAX_SIZE)
+    if (rar->unp_size >= DICTIONARY_MAX_SIZE || rar->main_flags & MHD_SOLID)
       new_size = DICTIONARY_MAX_SIZE;
     else
       new_size = rar_fls((unsigned int)rar->unp_size) << 1;
@@ -2983,8 +3009,60 @@ expand(struct archive_read *a, int64_t *end)
     }
 
     if(rar->is_ppmd_block) {
-      *end = lzss_position(&rar->lzss);
-      return (ARCHIVE_OK);
+      if ((symbol = ppmd_symbol(rar)) < 0)
+        goto bad_data;
+      if (symbol != rar->ppmd_escape)
+      {
+        lzss_emit_literal(rar, (uint8_t)symbol);
+        continue;
+      }
+      switch (ppmd_symbol(rar))
+      {
+        case 0:
+          if (parse_codes(a) != ARCHIVE_OK)
+            goto bad_data;
+          break;
+
+        case 2:
+          rar->file_ended = 1;
+          rar->ppmd_eod = 1;
+          /* The next file says for itself what it is. */
+          rar->start_new_table = 1;
+          *end = lzss_position(&rar->lzss);
+          return (ARCHIVE_OK);
+
+        case 3:
+          if (!read_filter(a, end))
+            goto bad_data;
+          break;
+
+        case 4:
+          offs = 0;
+          for (i = 2; i >= 0; i--)
+          {
+            if ((symbol = ppmd_symbol(rar)) < 0)
+              goto bad_data;
+            offs |= symbol << (i * 8);
+          }
+          if ((len = ppmd_symbol(rar)) < 0)
+            goto bad_data;
+          lzss_emit_match(rar, offs + 2, len + 32);
+          break;
+
+        case 5:
+          if ((len = ppmd_symbol(rar)) < 0)
+            goto bad_data;
+          lzss_emit_match(rar, 1, len + 4);
+          break;
+
+        case 1:
+          lzss_emit_literal(rar, (uint8_t)rar->ppmd_escape);
+          break;
+
+        default:
+          goto bad_data;
+      }
+      continue;
     }
 
     if ((symbol = read_next_symbol(a, &rar->maincode)) < 0)
@@ -3008,6 +3086,7 @@ expand(struct archive_read *a, int64_t *end)
           goto truncated_data;
         rar->start_new_table = rar_br_bits(br, 1);
         rar_br_consume(br, 1);
+        rar->file_ended = 1;
         *end = lzss_position(&rar->lzss);
         return (ARCHIVE_OK);
       }
@@ -3928,6 +4007,15 @@ static int
 rar_decode_byte(struct archive_read *a, uint8_t *byte)
 {
   struct rar *rar = a->format->data;
+  /* BloodRawr: inside PPMd data, a filter is made of its symbols. */
+  if (rar->is_ppmd_block)
+  {
+    int symbol = ppmd_symbol(rar);
+    if (symbol < 0)
+      return 0;
+    *byte = (uint8_t)symbol;
+    return 1;
+  }
   struct rar_br *br = &(rar->br);
   if (!rar_br_read_ahead(a, br, 8))
     return 0;

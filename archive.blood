@@ -53,6 +53,24 @@ const ENDINGS: [str; 23] = [
     ".tar", ".jar", ".iso", ".cab", ".deb", ".lha", ".lzh", ".cpio", ".ar",
 ]
 
+/// The kinds that come with passwords.
+pub fn lockable(path: str) -> bool {
+    match ending(leaf(path)) { ".zip" | ".rar" | ".7z" | ".7z.001" | ".zip.001" => true, _ => false }
+}
+
+/// Things Windows runs rather than opens. Nobody should start one of these by double-clicking inside a stranger's archive.
+const RUNS: [str; 27] = [
+    ".exe", ".msi", ".msp", ".bat", ".cmd", ".com", ".scr", ".pif", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".lnk",
+    ".reg", ".cpl", ".jar", ".msc", ".appref-ms", ".application", ".url", ".sh", ".desktop",
+]
+pub fn runs(name: str) -> bool {
+    // Windows drops dots and spaces off the end of a name, so `a.exe. ` is a program too.
+    let low = lower(name)
+    while low.ends_with(".") || low.ends_with(" ") { low = low[0..low.len() - 1].clone() }
+    for e in RUNS { if low.ends_with(e) { return true } }
+    false
+}
+
 /// The archive ending `name` has, or "".
 pub fn ending(name: str) -> str {
     let low = lower(name)
@@ -120,7 +138,8 @@ pub fn why(err: str) -> str {
     let cut = err.find("\n") ?? err.len()
     let low = lower(err[0..cut].clone())
     let who = if cut < err.len() { fit(leaf(err[cut + 1..err.len()].clone()), 40) } else { "" }
-    if locked(err) { return "It's got a password, and I can only do those on ZIPs." }
+    if locked(err) { return "It's got a password I can't ask you for. Sorry." }
+    if low == "ancient lock" { return "That's locked the way people did it in the 90s. Too old for me." }
     if low == "read" { return "${boss()} won't let me read $who, so nothing was zipped." }
     if low == "write" { return if who == "" { "${boss()} won't let me save it there." } else { "${boss()} won't let me write $who." } }
     if low == "mkdir" { return "${boss()} won't let me make a folder there." }

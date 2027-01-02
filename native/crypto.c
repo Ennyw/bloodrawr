@@ -149,3 +149,9 @@ static int aes_done(rawr_aes *c) { memset(c, 0, sizeof *c); return 0; }
 
 const struct archive_cryptor __archive_cryptor = {stretch, aes_init, aes_update, aes_done, aes_init, aes_update, aes_done};
 const struct archive_hmac __archive_hmac = {hmac_init, hmac_update, hmac_final, hmac_done};
+
+// The same pieces, for `locked.c`.
+void rawr_sha1_start(rawr_sha1 *s) { sha1_start(s); }
+void rawr_sha1_add(rawr_sha1 *s, const uint8_t *p, size_t n) { sha1_add(s, p, n); }
+void rawr_sha1_end(rawr_sha1 *s, uint8_t *out) { sha1_end(s, out); }
+int rawr_aes_init(rawr_aes *c, const uint8_t *key, size_t n) { return aes_init(c, key, n); }
