@@ -214,3 +214,27 @@ test "damage and rubbish are caught, and leave nothing behind" {
         assert s.trouble && s.status == "${boss()} won't let me read gone.txt, so nothing was zipped." && !std.sys.Fs.exists("$home/gone.txt.zip")?
     }
 }
+
+test "the tiles fill the box and no more" {
+    let got = tiles([500, 300, 120, 60, 20], 400.0, 250.0)
+    assert got.len() == 5
+    let area: f32 = 0.0
+    for t in got {
+        area += t.w * t.h
+        assert t.x >= -0.1 && t.y >= -0.1 && t.x + t.w <= 400.5 && t.y + t.h <= 250.5
+    }
+    assert area > 99500.0 && area < 100500.0
+    assert tiles([], 400.0, 250.0).is_empty()
+}
+
+test "it chews once per job, and stops" {
+    let s = new_app()
+    s.gulp = 3
+    provide { ui.desktop.Host.Live, Native } {
+        assert on(mut s, .Step) && s.ticking
+        // Something else happening meanwhile doesn't start a second set of ticks.
+        assert !on(mut s, .Later)
+        assert on(mut s, .Step)
+        assert !on(mut s, .Step) && s.gulp == 0 && !s.ticking
+    }
+}

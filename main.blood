@@ -67,6 +67,13 @@ pub struct App {
     pub job: Job = .Idle
     /// How far the engine has got with its job, 0 to 1.
     pub done: f32 = 0.0
+    /// Ticks since the job began, which is what the jaws chew to, and how many bites are left once it's over.
+    pub beat: u64 = 0
+    pub gulp: u64 = 0
+    /// Whether a tick is on its way.
+    pub ticking: bool = false
+    /// Holds the jaws still for a picture, 0 open to 1 shut.
+    pub bite: Option<f32> = .None
     pub stopping: bool = false
     /// Archives still to unpack after this one, and how many have been.
     pub left: Vec<str> = []
@@ -351,7 +358,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
             fresh(mut s)
             if facts { s.sheet = .Info }
         }
-        .Check => say(mut s, FINE)
+        .Check => { say(mut s, FINE); s.gulp = 12 }
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
         .Unpack { into } => {
             s.through += 1
@@ -375,6 +382,8 @@ priv fn finished(mut s: App, note: str, made: str) needs { Native } {
     let odd = Native.skipped()
     say(mut s, if odd == 0 { note.clone() } else { "$note, without ${commas(odd.to_u64())} ${if odd == 1 { "link" } else { "links" }}" })
     s.made = made.clone()
+    // However quick that was, it gets a proper bite.
+    s.gulp = 12
 }
 
 /// Opens a row: up a level, into a folder, or an archive.
@@ -409,6 +418,15 @@ priv fn pick(mut s: App, row: u64, ctrl: bool, shift: bool) {
 }
 
 priv fn clear(mut s: App) { s.picked = Vec.filled<bool>(s.rows.len(), false) }
+
+/// Deals with something from the window. True when it should tick again in a moment.
+pub fn on(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
+    if msg is .Step { s.ticking = false }
+    let more = act(mut s, move msg) || s.gulp > 0
+    if !more || s.ticking { return false }
+    s.ticking = true
+    true
+}
 
 /// Everything the window can ask for. True when there is a job with steps to run.
 pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
@@ -474,7 +492,11 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             if busy(s) || got.len() < 2 { return false }
             return pack(mut s, [got[i].clone() for i in 1..got.len()])
         }
-        .Step => return step(mut s)
+        .Step => {
+            s.beat += 1
+            if busy(s) { return step(mut s) }
+            if s.gulp > 0 { s.gulp -= 1 }
+        }
         .Stop => if busy(s) { Native.stop(); s.stopping = true; say(mut s, "Stopping...") }
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
@@ -536,7 +558,9 @@ priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
     if after(args, "--pick") is .Some(list) {
         for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
     }
-    if after(args, "--at") is .Some(n) { s.job = .Check; s.done = (str.parse_u64(n) ?? 50).to_f32() / 100.0; say(mut s, "Draining it...") }
+    if after(args, "--bite") is .Some(b) { s.bite = .Some((str.parse_u64(b) ?? 0).to_f32() / 100.0) }
+    if after(args, "--beat") is .Some(b) { s.beat = str.parse_u64(b) ?? 0 }
+    if after(args, "--at") is .Some(n) { s.job = .Unpack { into: "" }; s.done = (str.parse_u64(n) ?? 50).to_f32() / 100.0; say(mut s, "Draining it...") }
     true
 }
 priv fn after(args: Vec<str>, name: str) -> Option<str> {
@@ -558,7 +582,7 @@ pub fn main() -> u8 {
         let given = if posed { "\n" } else { "${std.text.join(args, "\n")}\n" }
         Native.start(std.bytes.of_str(given), size_of(given))
         let code = ui.app.run("BloodRawr", 1000.0, 700.0, move s, draw) { mut s, move msg, mut cmds =>
-            if act(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
+            if on(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
         }
         // Closing the window stops a job, and gives it a moment to tidy up.
         Native.stop()

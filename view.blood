@@ -1,57 +1,50 @@
-/// What the window looks like: one red field, one sentence about where you are, and a line for every file.
-/// Longer is bigger, and bright is something it can open.
+/// What the window looks like: a mouth. Your files sit between its teeth, its eyes follow what you pick,
+/// and while there's work to do it chews.
 namespace bloodrawr
 
-const BLOOD: u32 = 0xA30C1B
-const DEEP: u32 = 0x7A0611
-const DRIED_BACK: u32 = 0x1D0509
-const DRIED_DEEP: u32 = 0x3C0A12
-const BONE: u32 = 0xFFF3EC
-/// The mascot keeps its own reds, so it stands out from the field.
-const RED: u32 = 0xE8263C
-const RED_DEEP: u32 = 0xB81A2D
+const RED: u32 = 0xE1182E
+const DEEP: u32 = 0xB80F22
+const BONE: u32 = 0xFFF4E6
+const PINK: u32 = 0xFFE1DE
 const DRIED: u32 = 0x6E0815
+const BLACK: u32 = 0x170609
 
-const EDGE: f32 = 36.0
-const TOP: f32 = 270.0
+const EDGE: f32 = 28.0
+const EYE: f32 = 31.0
+/// How far the lower jaw comes up when it bites. The top one hardly moves, as they don't.
+const NIBBLE: f32 = 40.0
+/// The box a row of teeth is drawn in.
+const TEETH: f32 = 26.0
+/// How far the jaws reach into the window when it's open.
+const JAW: f32 = 108.0
+const CHIN: f32 = 60.0
 const ROW: f32 = 30.0
-const LAST: f32 = 46.0
-const FACTS: f32 = 280.0
+/// From the top lip to the headings, and from there to the files.
+const GUMS: f32 = 26.0
+const HEADS: f32 = 30.0
+const KIND_W: f32 = 132.0
 const SIZE_W: f32 = 86.0
 const WHEN_W: f32 = 158.0
 
-priv fn ink(hex: u32) -> ui.Color { ui.Color.srgb(((hex >> 16) & 255).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8(), 1.0) }
-
-/// The two colours everything is made of, and the field pressed a shade deeper.
+/// The inside of the mouth: dark, or pale for people who like the lights on.
 @derive(Copy)
-priv struct Look { field: u32, deep: u32, bone: u32 }
-priv fn look(dark: bool) -> Look { if dark { Look { field: DRIED_BACK, deep: DRIED_DEEP, bone: BONE } } else { Look { field: BLOOD, deep: DEEP, bone: BONE } } }
-/// Inside out, for the popups.
-priv fn flip(c: Look) -> Look { Look { field: BONE, deep: 0xF3DCD3, bone: if c.field == BLOOD { BLOOD } else { 0x8E0A1B } } }
-
-/// Bone let into the field by a share, as one solid colour. Fading it instead would turn it pink and dusty.
-priv fn bone(c: Look, a: f32) -> ui.Color {
-    let t = std.num.clamp(a, 0.0, 1.0)
-    ui.Color.srgb(between(c, 16, t), between(c, 8, t), between(c, 0, t), 1.0)
-}
-priv fn between(c: Look, shift: u32, t: f32) -> u8 {
-    let x = ((c.field >> shift) & 255).to_f32()
-    let y = ((c.bone >> shift) & 255).to_f32()
-    (x + (y - x) * t).to_u8()
+priv struct Look { inside: u32, loud: u32, plain: u32, quiet: u32, hover: u32, edge: u32 }
+priv fn look(dark: bool) -> Look {
+    if dark { Look { inside: BLACK, loud: 0xFFFFFF, plain: 0xF1DFDC, quiet: 0xB39A99, hover: 0x2E1216, edge: 0 } } else { Look { inside: 0xF9CFC6, loud: 0x2A070C, plain: 0x430D15, quiet: 0x854149, hover: 0xF3B9AE, edge: 0xE48F86 } }
 }
 
+priv fn ink(hex: u32) -> ui.Color { ui.Color.srgb(((hex >> 16) & 255).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8(), 1.0) }
 /// Type gets tighter as it gets bigger.
 priv fn face(size: f32, weight: u8) -> ui.Font {
     ui.Font { letter_spacing: if size > 40.0 { -size * 0.042 } else if size > 20.0 { -size * 0.022 } else { 0.0 }, tabular_digits: size < 20.0, ..ui.Font.sized(size, weight) }
 }
-priv fn words(c: Look, size: f32, a: f32) -> ui.Style { ui.Style { font: face(size, ui.FACE_REGULAR), color: .Some(bone(c, a)) } }
-priv fn firm(c: Look, size: f32, a: f32) -> ui.Style { ui.Style { font: face(size, ui.FACE_MEDIUM), color: .Some(bone(c, a)) } }
+priv fn words(hex: u32, size: f32) -> ui.Style { ui.Style { font: face(size, ui.FACE_REGULAR), color: .Some(ink(hex)) } }
+priv fn firm(hex: u32, size: f32) -> ui.Style { ui.Style { font: face(size, ui.FACE_MEDIUM), color: .Some(ink(hex)) } }
 
 /// Puts something `w` by `h` at a spot in a stack.
 priv fn spot(x: f32, y: f32, w: f32, h: f32) -> ui.Box {
     ui.Box { w: .Fixed(std.num.max(x, 0.0) + w), h: .Fixed(std.num.max(y, 0.0) + h), pad: ui.Insets { left: std.num.max(x, 0.0), top: std.num.max(y, 0.0), right: 0.0, bottom: 0.0, specified: true } }
 }
-priv fn rule(c: Look, w: f32, a: f32) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: w, ink: bone(c, a), caps: 0 } }
 
 /// Shortens a long name in the middle, keeping its ending.
 pub fn fit(name: str, most: u64) -> str {
@@ -75,13 +68,23 @@ priv fn byte_at(s: str, chars: u64) -> u64 {
 /// How wide some words are, for a letter height of 1.
 priv fn ems(text: str) -> f32 { let n: f32 = 0.0; for c in text.chars() { let u: u32 = c; n += if u > 0x2E80 { 1.0 } else { 0.535 } }; n }
 
+/// Whether the jaws are at work. Only looking inside an archive doesn't count.
+priv fn chewing(s: App) -> bool { s.gulp > 0 || (busy(s) && !(s.job is .Peek { .. })) }
+
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let c = look(s.dark)
     let high = v.height()
     let wide = v.width()
-    let room = std.num.max(high - TOP - 66.0 - LAST, ROW)
+    // `shut` is how far into a meal it is, and `bite` where the jaws are in the chew.
+    let eats = chewing(s)
+    let shut = v.spring("shut", if eats { 1.0 } else { 0.0 }, motion.SETTLE)
+    let bite = v.spring("bite", if !eats { 0.0 } else if s.beat % 8 < 4 { 1.0 } else { 0.66 }, motion.SNAP)
+    if s.bite is .Some(b) { shut = if b > 0.0 { 1.0 } else { 0.0 }; bite = b }
+    let lip = JAW + 7.0 * bite
+    let chin = high - CHIN - NIBBLE * bite
+    let room = std.num.max(high - JAW - CHIN - GUMS - HEADS - 26.0, ROW)
     let page = std.num.max((room / ROW).to_u64(), 1)
-    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(c.field)), color: .Some(bone(c, 1.0)), clip_children: true }) }) { mut v =>
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(c.inside)), color: .Some(ink(c.plain)), clip_children: true }) }) { mut v =>
         v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
         v.key(.Escape, ui.Mods {}, .Escape)
         if s.sheet is .None {
@@ -98,132 +101,160 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Extract)
             v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true }, .Add)
         }
-        // While a job runs the whole window fills up behind it.
-        if busy(s) {
-            let level = high * std.num.clamp(s.done, 0.0, 1.0)
-            v.col("level", spot(0.0, high - level, wide, level)) { mut v => v.rect("blood", ui.Box { w: .Fixed(wide), h: .Fixed(level), style: v.style(ui.Style { bg: .Some(ink(c.deep)) }) }) }
-        }
-        v.row("name", spot(EDGE, 24.0, 220.0, 26.0)) { mut v =>
-            v.row("in", ui.Box { w: .Fixed(220.0), h: .Fixed(26.0), align: .Center, gap: 10.0 }) { mut v =>
-                v.canvas_static("logo", ui.Size { w: 25.0, h: 25.0 }) { mut g => monster(mut g, 0.24) }
-                v.text("t", "BloodRawr", v.style(firm(c, 15.0, 1.0)))
-            }
-        }
-        v.row("tools", spot(wide - 526.0, 20.0, 500.0, 32.0)) { mut v =>
-            v.row("in", ui.Box { w: .Fixed(500.0), h: .Fixed(32.0), justify: .End, align: .Center, gap: 2.0 }) { mut v =>
-                let still = busy(s)
-                link(c, mut v, "Add", still || s.open.is_some(), .Add)
-                link(c, mut v, "Extract", still, .Extract)
-                link(c, mut v, "Test", still, .Test)
-                link(c, mut v, "Info", still, .Info)
-                link(c, mut v, if s.dark { "Red" } else { "Dark" }, false, .Theme)
-            }
-        }
-        speak(s, c, mut v, wide)
-        facts(s, c, mut v, wide)
-        paths(s, c, mut v, wide)
         table(s, c, mut v, page, room, wide)
-        v.row("key", spot(EDGE, high - 34.0, wide - EDGE * 2.0, 18.0)) { mut v =>
-            v.text("k", "Longer is bigger. Bright is something I can open.", v.style(words(c, 14.0, 0.88)))
-            v.spacer("s", .Fill, .Fixed(1.0))
-            if s.rows.len() > page { v.text("more", "Scroll for all ${commas(s.all.len())}", v.style(words(c, 14.0, 0.88))) }
-        }
+        // The jaws, over whatever is in the mouth.
+        fill(mut v, "upper", 0.0, 0.0, wide, lip, RED)
+        fill(mut v, "lower", 0.0, chin, wide, high - chin + 1.0, RED)
+        v.col("fangs", spot(0.0, lip - 1.0, wide, TEETH)) { mut v => v.canvas_static("t", ui.Size { w: wide, h: TEETH }) { mut g => teeth(mut g, wide, true, c.edge) } }
+        v.col("molars", spot(0.0, chin - TEETH + 1.0, wide, TEETH)) { mut v => v.canvas_static("t", ui.Size { w: wide, h: TEETH }) { mut g => teeth(mut g, wide, false, c.edge) } }
+        eyes(s, mut v, wide, bite)
+        bar(s, mut v)
+        speak(s, mut v, wide, shut)
+        jaw(s, mut v, wide, high, shut)
         match s.sheet {
             .None => {}
-            .Nag => nag(s, c, mut v, wide, high)
-            .Info => info(s, c, mut v, wide, high)
+            .Nag => nag(s, mut v, wide, high)
+            .Info => info(s, mut v, wide, high)
         }
     }
 }
 
-priv fn link(c: Look, mut v: ui.View<Msg>, label: str, off: bool, move msg: Msg) {
-    if off { v.col(label, ui.Box { w: .Hug, pad: ui.Insets.xy(12.0, 7.0) }) { mut v => v.text("t", label, v.style(firm(c, 15.0, 0.42))) }; return }
-    v.button_styled(label, label, v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(c.deep)), pressed_bg: .Some(ink(c.deep)), ..firm(c, 15.0, 1.0) }), msg)
+priv fn fill(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, hex: u32) {
+    v.col(key, spot(x, y, w, h)) { mut v => v.rect("x", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(ink(hex)) }) }) }
+}
+
+// ------------------------------------------------------------------ the face
+
+/// The `i`th of `n` teeth is this long. The two big ones are a third of the way in from each side.
+priv fn tooth(i: u64, n: u64) -> f32 {
+    let from = std.num.min(i, n - 1 - i)
+    match from { 0 => 13.0, 1 => 17.0, 2 => 15.0, 3 => 23.0, 4 => 15.0, _ => if from % 2 == 1 { 17.0 } else { 14.0 } }
+}
+
+/// A row of teeth, hanging from the top of its box or standing on the bottom.
+priv fn teeth(mut g: ui.canvas.Ctx, wide: f32, up: bool, edge: u32) {
+    let n = std.num.clamp(((wide / 48.0 - 1.0) / 2.0).to_u64() * 2 + 1, 9, 41)
+    let each = wide / n.to_f32()
+    g.set_clip(ui.Rect.new(0.0, 0.0, wide, TEETH))
+    for i in 0..n {
+        let long = tooth(i, n)
+        let x = i.to_f32() * each + 2.5
+        // Longer than it looks, so its root stays behind the gum.
+        // An edge, for when what's behind is nearly as pale.
+        if edge != 0 { block(mut g, x - 1.5, if up { -20.0 } else { TEETH - 1.5 - long }, each - 2.0, long + 21.5, 8.5, edge) }
+        block(mut g, x, if up { -20.0 } else { TEETH - long }, each - 5.0, long + 20.0, 7.5, BONE)
+    }
+}
+
+/// One eye, looking `px`, `py` from its middle, with the lid down over a share of it.
+priv fn eye(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, px: f32, py: f32, lid: f32) {
+    dot(mut g, x, y, r, 0xFFFFFF)
+    dot(mut g, x + px * r, y + py * r, r * 0.46, BLACK)
+    dot(mut g, x + px * r + r * 0.15, y + py * r - r * 0.16, r * 0.11, 0xFFFFFF)
+    g.set_clip(ui.Rect.new(x - r - 2.0, y - r - 2.0, r * 2.0 + 4.0, r * 2.0 * lid + 2.0))
+    dot(mut g, x, y, r + 1.0, DEEP)
+    g.clear_clip()
+}
+
+priv fn eyes(s: App, mut v: ui.View<Msg>, wide: f32, bite: f32) {
+    let r = EYE
+    // They go to the last thing picked, glare at trouble, and nearly close over a good meal.
+    let some = picked_count(s) > 0 && s.cursor >= s.top
+    let down = if some { std.num.clamp((s.cursor - s.top).to_f32() / 9.0, 0.0, 1.0) } else { 0.3 }
+    let eats = chewing(s)
+    let px = v.spring("px", if eats { 0.0 } else if s.trouble { -0.05 } else if some { -0.46 + down * 0.20 } else { -0.16 }, motion.SETTLE)
+    let py = v.spring("py", if eats { 0.36 } else if s.trouble { 0.05 } else { 0.16 + down * 0.30 }, motion.SETTLE)
+    let lid = v.spring("lid", if eats { if s.beat % 8 < 4 { 0.42 } else { 0.30 } } else if s.trouble { 0.10 } else if s.made != "" { 0.52 } else { 0.31 }, motion.SETTLE)
+    let w = r * 4.4
+    let y = 52.0 + 6.0 * bite
+    v.col("eyes", spot(wide - EDGE - w, std.num.max(y - r - 4.0, 0.0), w, r * 2.0 + 8.0)) { mut v =>
+        v.canvas_static("e", ui.Size { w: w, h: r * 2.0 + 8.0 }) { mut g =>
+            eye(mut g, r + 4.0, r + 4.0, r, px, py, lid)
+            eye(mut g, w - r - 4.0, r + 4.0, r, px, py, lid)
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the top jaw: what it's doing
+
+priv fn bar(s: App, mut v: ui.View<Msg>) {
+    v.row("tools", spot(EDGE, 8.0, 520.0, 32.0)) { mut v =>
+        v.row("in", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 2.0 }) { mut v =>
+            v.text("t", "BloodRawr", v.style(firm(0xFFFFFF, 15.0)))
+            v.spacer("s", .Fixed(14.0), .Fixed(1.0))
+            let still = busy(s)
+            link(mut v, "Add", still || s.open.is_some(), .Add)
+            link(mut v, "Extract", still, .Extract)
+            link(mut v, "Test", still, .Test)
+            link(mut v, "Info", still, .Info)
+            link(mut v, if s.dark { "Lights on" } else { "Lights off" }, false, .Theme)
+        }
+    }
+}
+
+priv fn link(mut v: ui.View<Msg>, label: str, off: bool, move msg: Msg) {
+    if off { v.col(label, ui.Box { w: .Hug, pad: ui.Insets.xy(11.0, 7.0) }) { mut v => v.text("t", label, v.style(firm(0xF0858C, 15.0))) }; return }
+    v.button_styled(label, label, v.style(ui.Style { pad: ui.Insets.xy(11.0, 7.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(DEEP)), pressed_bg: .Some(ink(DRIED)), ..firm(PINK, 15.0) }), msg)
 }
 
 /// The one thing you'd most likely press.
-priv fn press(c: Look, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    v.button_styled(key, label, v.style(ui.Style { pad: ui.Insets.xy(14.0, 8.0), radius: 3.0, bg: .Some(bone(c, 1.0)), hover_bg: .Some(bone(c, 0.92)), pressed_bg: .Some(bone(c, 0.8)), ..ui.Style { color: .Some(ink(c.field)), ..firm(c, 15.0, 1.0) } }), msg)
+priv fn press(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.button_styled(key, label, v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), radius: 7.0, bg: .Some(ink(BONE)), hover_bg: .Some(ink(0xFFFFFF)), pressed_bg: .Some(ink(0xF0D9C4)), ..firm(DEEP, 15.0) }), msg)
 }
-
-// ------------------------------------------------------------------ the sentence
 
 /// What's going on, in a few words, and the line under it.
 pub fn voice(s: App) -> (str, str) {
-    if busy(s) { return ("${(std.num.clamp(s.done, 0.0, 1.0) * 100.0).to_u64()}%", s.status.clone()) }
+    if chewing(s) { return (if s.stopping { "Spitting." } else if s.job is .Check { "Tasting." } else { "Chewing." }, if busy(s) { s.status.clone() } else { "${s.status}." }) }
     if s.status != "" {
         if s.trouble { return ("Nope.", s.status.clone()) }
         if s.status.starts_with("Stopped. ") { return ("Stopped.", s.status[9..s.status.len()].clone()) }
         if s.status == FINE { return ("Healthy.", s.status.clone()) }
-        return ("Done.", "${s.status}.")
+        return ("Done.", if busy(s) { s.status.clone() } else { "${s.status}." })
     }
-    let n = picked_count(s)
-    let sum = tally(s)
-    if n > 0 && !chosen(s).is_empty() {
-        let one = if n == 1 { s.rows[s.cursor].name.clone() } else { "" }
-        return (if one != "" && s.picked[s.cursor] { "${fit(one, 26)}" } else { "$n picked." }, if sum.starts_with("Selected ") { "${sum[9..sum.len()]}." } else { sum })
+    if s.open is .Some(o) {
+        let (files, total, _) = squash(o)
+        let name = if s.inner == "" { leaf(o.path) } else { leaf(s.inner[0..s.inner.len() - 1].clone()) }
+        let count = "${commas(files)} ${if files == 1 { "file" } else { "files" }}"
+        return (fit(name, 30), if files == 0 { "Bone dry. Much like our bank account." } else if o.packed < total { "$count. ${size_text(total)}, squashed into ${size_text(o.packed)}." } else { "$count, ${size_text(total)}." })
     }
-    let here = match s.open { .Some(o) => if s.inner == "" { leaf(o.path) } else { leaf(s.inner[0..s.inner.len() - 1].clone()) }, .None => if s.dir == "" { "This PC" } else if leaf(s.dir) == "" { s.dir.clone() } else { leaf(s.dir) } }
-    (if s.open.is_some() && s.inner == "" { fit(here, 26) } else { "${fit(here, 24)}." }, if sum == "" { if s.find != "" { "No match. Check your spelling, I'll wait." } else { "Bone dry. Much like our bank account." } } else { "$sum." })
+    let here = if s.dir == "" { "This PC" } else if leaf(s.dir) == "" { s.dir.clone() } else { leaf(s.dir) }
+    let dirs: u64 = 0
+    let kept: u64 = 0
+    for r in s.all { if r.dir { dirs += 1 } else if ending(r.name) != "" { kept += 1 } }
+    let line = if s.all.is_empty() { "Bone dry. Much like our bank account." }
+        else if s.dir == "" { "Pick a drive. I'm not fussy." }
+        else if kept == 0 { "Nothing to chew on. Drop an archive in." }
+        else { "${commas(kept)} ${if kept == 1 { "archive" } else { "archives" }} to chew on${if s.disk > 0 { ". ${size_text(s.room)} free" } else { "" }}." }
+    (fit(here, 30), line)
 }
 
-priv fn speak(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
+priv fn speak(s: App, mut v: ui.View<Msg>, wide: f32, shut: f32) {
     let (big, under) = voice(s)
-    let room = wide - EDGE * 2.0 - FACTS - 40.0
-    let size = std.num.clamp(room / std.num.max(ems(big), 1.0), 34.0, 88.0)
-    v.col("say", spot(EDGE - size * 0.045, 68.0, room, 184.0)) { mut v =>
-        v.col("in", ui.Box { w: .Fixed(room), h: .Fixed(184.0), justify: .Start, gap: 0.0 }) { mut v =>
-            v.col("line", ui.Box { h: .Fixed(96.0), justify: .End }) { mut v => v.text("big", big, v.style(firm(c, size, 1.0))) }
-            v.spacer("s", .Fixed(1.0), .Fixed(4.0))
-            v.col("rest", ui.Box { pad: ui.Insets.xy(size * 0.045, 0.0) }) { mut v =>
-                v.text("under", fit(under, (room / 11.4).to_u64()), v.style(words(c, if ems(under) * 25.0 > room { 18.0 } else { 25.0 }, 0.94)))
-                v.spacer("t", .Fixed(1.0), .Fixed(9.0))
-                let n = chosen(s).len()
-                if busy(s) { if !s.stopping { press(c, mut v, "stop", "Stop", .Stop) } }
-                else if s.made != "" { press(c, mut v, "show", "Show me", .Show) }
-                else if n > 0 && s.status == "" {
-                    let count = if n == 1 { "this" } else if n == 2 { "both" } else { "all ${commas(n)}" }
-                    if s.open.is_some() || !archives(s).is_empty() { press(c, mut v, "next", "Extract $count", .Extract) } else { press(c, mut v, "next", "Zip $count", .Add) }
+    let back = shut < 0.4 && !(s.open.is_none() && (s.dir == "" || s.dir == "/"))
+    let x = if back { EDGE + 30.0 } else { EDGE }
+    let space = wide - EDGE - EYE * 4.4 - 28.0 - x
+    let size = std.num.clamp(space / std.num.max(ems(big), 1.0), 20.0, 31.0)
+    let base: f32 = 74.0
+    if back {
+        v.col("up", ui.Box { ..spot(EDGE - 7.0, 47.0, 32.0, 32.0) }) { mut v =>
+            v.col("b", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 16.0, hover_bg: .Some(ink(DEEP)) }) }) { mut v =>
+                v.on_click(.Up)
+                v.canvas_static("arrow", ui.Size { w: 20.0, h: 20.0 }) { mut g =>
+                    let st = pen(2.4, 0xFFFFFF)
+                    g.line(p(17.0, 10.0), p(3.4, 10.0), st)
+                    g.line(p(9.0, 4.2), p(3.2, 10.0), st)
+                    g.line(p(9.0, 15.8), p(3.2, 10.0), st)
                 }
-                else if s.open.is_some() && s.status == "" { press(c, mut v, "next", "Extract everything", .Extract) }
+                v.describe_image("Back up")
             }
         }
     }
-}
-
-// ------------------------------------------------------------------ the facts beside it
-
-priv fn facts(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
-    v.col("facts", spot(wide - EDGE - FACTS, 86.0, FACTS, 166.0)) { mut v =>
-        v.col("in", ui.Box { w: .Fixed(FACTS), gap: 0.0 }) { mut v =>
-            if s.open is .Some(o) {
-                let (files, total, saved) = squash(o)
-                fact(c, mut v, "Files", commas(files), false)
-                fact(c, mut v, "Unpacked", size_text(total), false)
-                fact(c, mut v, "Packed", size_text(o.packed), false)
-                fact(c, mut v, "Squashed", "${(saved * 100.0).to_u64()}%", false)
-            } else {
-                let kept: u64 = 0
-                let full: u64 = 0
-                for r in s.all { if !r.dir && ending(r.name) != "" { kept += 1; full += r.size } }
-                fact(c, mut v, "Archives here", commas(kept), false)
-                fact(c, mut v, "In archives", size_text(full), false)
-                fact(c, mut v, "Free space", if s.disk > 0 { size_text(s.room) } else { "" }, false)
-            }
-            fact(c, mut v, "40-day trial", "Day ${commas(s.day)}", true)
-        }
+    v.col("big", spot(x - size * 0.04, base - 34.0, space + 20.0, 42.0)) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(space + 20.0), h: .Fixed(42.0), justify: .Center }) { mut v => v.text("t", big, v.style(firm(0xFFFFFF, size))) }
     }
-}
-
-priv fn fact(c: Look, mut v: ui.View<Msg>, label: str, value: str, nags: bool) {
-    v.stack(label, ui.Box { w: .Fixed(FACTS), h: .Fixed(32.0), style: v.style(ui.Style { hover_bg: if nags { .Some(ink(c.deep)) } else { .None } }) }) { mut v =>
-        if nags { v.on_click(.Trial) }
-        v.row("r", ui.Box { w: .Fixed(FACTS), h: .Fixed(32.0), align: .Center }) { mut v =>
-            v.text("l", label, v.style(words(c, 15.5, 1.0)))
-            v.spacer("s", .Fill, .Fixed(1.0))
-            v.text("v", value, v.style(firm(c, 15.5, 1.0)))
-        }
-        v.col("rule", spot(0.0, 31.0, FACTS, 1.0)) { mut v => v.rect("x", ui.Box { w: .Fixed(FACTS), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(bone(c, 0.40)) }) }) }
+    v.col("under", spot(EDGE, base + 7.0, wide - EDGE * 2.0, 26.0)) { mut v =>
+        let size: f32 = 14.5
+        v.text("t", fit(under, ((space + x - EDGE) / size / 0.49).to_u64()), v.style(words(PINK, size)))
     }
 }
 
@@ -235,25 +266,37 @@ priv fn squash(o: Opened) -> (u64, u64, f32) {
     (files, total, if o.packed >= total || total == 0 { 0.0 } else { (total - o.packed).to_f32() / total.to_f32() })
 }
 
-// ------------------------------------------------------------------ where you are
+// ------------------------------------------------------------------ the bottom jaw: what's next
 
-priv fn paths(s: App, c: Look, mut v: ui.View<Msg>, wide: f32) {
-    v.row("paths", spot(EDGE - 10.0, TOP - 8.0, wide - EDGE * 2.0 + 10.0, 32.0)) { mut v =>
-        v.row("in", ui.Box { w: .Fixed(wide - EDGE * 2.0 + 10.0), h: .Fixed(32.0), align: .Center, gap: 4.0 }) { mut v =>
-            v.col("up", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(c.deep)) }) }) { mut v =>
-                v.on_click(.Up)
-                v.canvas_static("arrow", ui.Size { w: 16.0, h: 16.0 }) { mut g =>
-                    let st = ui.canvas.StrokeStyle { width: 1.7, ink: bone(c, 1.0), caps: ui.CAP_ROUND }
-                    g.line(p(8.0, 14.0), p(8.0, 2.5), st)
-                    g.line(p(3.6, 6.9), p(8.0, 2.3), st)
-                    g.line(p(12.4, 6.9), p(8.0, 2.3), st)
+priv fn jaw(s: App, mut v: ui.View<Msg>, wide: f32, high: f32, shut: f32) {
+    let full = wide - EDGE * 2.0
+    v.row("jaw", spot(EDGE, high - 49.0, full, 38.0)) { mut v =>
+        v.row("in", ui.Box { w: .Fixed(full), h: .Fixed(38.0), align: .Center, gap: 16.0 }) { mut v =>
+            if shut >= 0.4 {
+                let done = if busy(s) { std.num.clamp(s.done, 0.0, 1.0) } else { 1.0 }
+                v.col("n", ui.Box { w: .Fixed(54.0) }) { mut v => v.text("t", "${(done * 100.0).to_u64()}%", v.style(firm(0xFFFFFF, 20.0))) }
+                let long = std.num.max(full - 54.0 - 32.0 - 68.0, 40.0)
+                v.canvas_static("track", ui.Size { w: long, h: 10.0 }) { mut g =>
+                    g.line(p(5.0, 5.0), p(long - 5.0, 5.0), pen(8.0, DEEP))
+                    g.line(p(5.0, 5.0), p(5.0 + (long - 10.0) * done, 5.0), pen(8.0, BONE))
                 }
-                v.describe_image("Up a folder")
+                if busy(s) && !s.stopping { press(mut v, "stop", "Stop", .Stop) }
+                return
             }
-            v.text("way", fit(place(s), std.num.max((wide - 420.0) / 7.6, 20.0).to_u64()), v.style(words(c, 14.5, 0.88)))
+            let n = chosen(s).len()
+            let least = wide < 820.0
+            v.text("sum", if n > 0 { let t = tally(s); if t.starts_with("Selected ") { "${t[9..t.len()]} picked" } else { t } } else { fit(place(s), std.num.max((full - 560.0) / 8.0, 14.0).to_u64()) }, v.style(firm(0xFFFFFF, 15.0)))
             v.spacer("s", .Fill, .Fixed(1.0))
-            let box = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), bg: .Some(ink(c.deep)), radius: 3.0, ..words(c, 14.5, 1.0) })
-            v.field("find", "Sniff out a file", s.find, ui.FieldSpec { w: .Fixed(FACTS), h: .Fixed(30.0), style: box }) { move t => .Find { text: t } }
+            let box = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), bg: .Some(ink(DEEP)), radius: 7.0, ..words(0xFFFFFF, 15.0) })
+            v.field("find", "Sniff out a file", s.find, ui.FieldSpec { w: .Fixed(if least { 130.0 } else { 180.0 }), h: .Fixed(34.0), style: box }) { move t => .Find { text: t } }
+            v.button_styled("trial", if least { "Day ${commas(s.day)}" } else { "Day ${commas(s.day)} of 40" }, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(DEEP)), pressed_bg: .Some(ink(DRIED)), ..firm(PINK, 14.0) }), .Trial)
+            if busy(s) {}
+            else if s.made != "" { press(mut v, "show", "Show me", .Show) }
+            else if n > 0 {
+                let count = if n == 1 { "this" } else if n == 2 { "both" } else { "all ${commas(n)}" }
+                if s.open.is_some() || !archives(s).is_empty() { press(mut v, "next", "Extract $count", .Extract) } else { press(mut v, "next", "Zip $count", .Add) }
+            }
+            else if s.open.is_some() { press(mut v, "next", "Extract it all", .Extract) }
         }
     }
 }
@@ -266,16 +309,16 @@ pub fn place(s: App) -> str {
     }
 }
 
-// ------------------------------------------------------------------ the files
+// ------------------------------------------------------------------ the files, in its mouth
 
 priv fn head(s: App, c: Look, mut v: ui.View<Msg>, label: str, w: ui.Sizing, by: Column, right: bool) {
     let on = s.by == by
-    v.row(label, ui.Box { w: w, h: .Fixed(26.0), align: .Center, gap: 5.0, justify: if right { .End } else { .Start }, style: v.style(ui.Style { hover_bg: .Some(ink(c.deep)) }) }) { mut v =>
+    v.row(label, ui.Box { w: w, h: .Fixed(HEADS), align: .Center, gap: 6.0, justify: if right { .End } else { .Start } }) { mut v =>
         v.on_click(.Sort { by: by })
-        v.text("t", label, v.style(if on { firm(c, 14.0, 1.0) } else { words(c, 14.0, 0.80) }))
+        v.text("t", label, v.style(firm(if on { c.loud } else { c.quiet }, 13.5)))
         if on {
             v.canvas_static("way", ui.Size { w: 9.0, h: 9.0 }) { mut g =>
-                let st = ui.canvas.StrokeStyle { width: 1.6, ink: bone(c, 1.0), caps: ui.CAP_ROUND }
+                let st = pen(1.6, c.loud)
                 let (tip, ends) = if s.down { (6.5f32, 3.0f32) } else { (2.5f32, 6.0f32) }
                 g.line(p(1.5, ends), p(4.5, tip), st)
                 g.line(p(7.5, ends), p(4.5, tip), st)
@@ -286,42 +329,34 @@ priv fn head(s: App, c: Look, mut v: ui.View<Msg>, label: str, w: ui.Sizing, by:
 
 priv fn table(s: App, c: Look, mut v: ui.View<Msg>, page: u64, room: f32, wide: f32) {
     let top = std.num.min(s.top, if s.rows.len() > page { s.rows.len() - page } else { 0 })
-    let full = wide - EDGE * 2.0 + 24.0
-    // Names, then a track for the lines, then the size and the date.
-    let names = std.num.clamp(full * 0.34, 200.0, 420.0)
-    let track = full - names - SIZE_W - WHEN_W - 24.0
-    v.row("heads", spot(EDGE, TOP + 32.0, full - 24.0, 26.0)) { mut v =>
-        v.row("in", ui.Box { w: .Fixed(full - 24.0), h: .Fixed(26.0), align: .Center }) { mut v =>
+    let full = wide - EDGE * 2.0 + 32.0
+    let dates = wide >= 820.0
+    let names = full - 32.0 - KIND_W - SIZE_W - if dates { WHEN_W } else { 0.0 }
+    v.row("heads", spot(EDGE, JAW + GUMS, full - 32.0, HEADS)) { mut v =>
+        v.row("in", ui.Box { w: .Fixed(full - 32.0), h: .Fixed(HEADS), align: .Center }) { mut v =>
             head(s, c, mut v, "Name", .Fixed(names), .Name, false)
-            head(s, c, mut v, "Type", .Fixed(track), .Kind, false)
+            head(s, c, mut v, "Type", .Fixed(KIND_W), .Kind, false)
             head(s, c, mut v, "Size", .Fixed(SIZE_W), .Size, true)
-            head(s, c, mut v, "Modified", .Fixed(WHEN_W), .When, true)
+            if dates { head(s, c, mut v, "Modified", .Fixed(WHEN_W), .When, true) }
         }
     }
-    let most: u64 = 1
-    for r in s.rows { if !r.up { most = std.num.max(most, r.size) } }
-    v.row("table", spot(EDGE - 12.0, TOP + 62.0, full + 8.0, room)) { mut v =>
-        v.row("t", ui.Box { w: .Fixed(full + 8.0), h: .Fixed(room) }) { mut v =>
+    if s.find != "" && s.rows.is_empty() || (s.rows.len() == 1 && s.rows[0].up && s.find != "") {
+        v.col("none", spot(EDGE, JAW + GUMS + HEADS + ROW + 14.0, full, 24.0)) { mut v => v.text("t", "No match. Check your spelling, I'll wait.", v.style(words(c.quiet, 16.0))) }
+    }
+    v.row("table", spot(EDGE - 16.0, JAW + GUMS + HEADS + 2.0, full + 12.0, room)) { mut v =>
+        v.row("t", ui.Box { w: .Fixed(full + 12.0), h: .Fixed(room) }) { mut v =>
             v.stack("rows", ui.Box { w: .Fixed(full), h: .Fixed(room) }) { mut v =>
                 v.col("list", ui.Box { w: .Fixed(full), h: .Fixed(room) }) { mut v =>
-                    let plain = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), hover_bg: .Some(ink(c.deep)) })
-                    let lit = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), bg: .Some(bone(c, 1.0)) })
                     for i in top..std.num.min(top + page, s.rows.len()) {
                         let r = s.rows[i]
+                        let on = s.picked[i]
                         let opens = r.dir || ending(r.name) != ""
-                        // A picked row is the field turned inside out.
-                        let k = if s.picked[i] { Look { field: c.bone, deep: c.deep, bone: c.field } } else { c }
-                        let a = if opens || s.picked[i] { 1.0f32 } else { 0.62f32 }
-                        v.row_ix(i, ui.Box { h: .Fixed(ROW), align: .Center, style: if s.picked[i] { lit } else { plain } }) { mut v =>
-                            v.row("n", ui.Box { w: .Fixed(names), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", if r.up { "Back up" } else { fit(r.name, ((names - 20.0) / 8.1).to_u64()) }, v.style(if opens && !r.up { firm(k, 15.5, a) } else { words(k, 15.5, if r.up { 0.62 } else { a }) })) }
-                            if r.dir && r.size == 0 { v.row("k", ui.Box { w: .Fixed(track) }) { mut v => if !r.up { v.text("t", r.kind, v.style(words(k, 14.0, 0.62))) } } } else {
-                                v.canvas_static("bar", ui.Size { w: track, h: ROW }) { mut g =>
-                                    let long = std.num.max((track - 16.0) * r.size.to_f32() / most.to_f32(), 2.0)
-                                    g.line(p(0.0, ROW / 2.0), p(long, ROW / 2.0), rule(k, if opens && !r.dir { 7.0 } else { 4.0 }, if opens { 0.95 } else { 0.50 }))
-                                }
-                            }
-                            v.row("s", ui.Box { w: .Fixed(SIZE_W), justify: .End }) { mut v => v.text("t", if r.up || (r.dir && r.size == 0) { "" } else { size_text(r.size) }, v.style(words(k, 14.5, a))) }
-                            v.row("w", ui.Box { w: .Fixed(WHEN_W), justify: .End }) { mut v => v.text("t", when_text(r.when), v.style(words(k, 14.5, if s.picked[i] { 1.0 } else { 0.62 }))) }
+                        let side = if on { PINK } else { c.quiet }
+                        v.row_ix(i, ui.Box { h: .Fixed(ROW), align: .Center, style: v.style(if on { ui.Style { pad: ui.Insets.xy(16.0, 0.0), radius: 8.0, bg: .Some(ink(RED)) } } else { ui.Style { pad: ui.Insets.xy(16.0, 0.0), radius: 8.0, hover_bg: .Some(ink(c.hover)) } }) }) { mut v =>
+                            v.row("n", ui.Box { w: .Fixed(names), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", if r.up { "Back up" } else { fit(r.name, ((names - 20.0) / 8.1).to_u64()) }, v.style(if on { firm(0xFFFFFF, 15.5) } else if r.up { words(c.quiet, 15.5) } else if opens { firm(c.loud, 15.5) } else { words(c.plain, 15.5) })) }
+                            v.row("k", ui.Box { w: .Fixed(KIND_W) }) { mut v => v.text("t", r.kind, v.style(words(side, 14.0))) }
+                            v.row("s", ui.Box { w: .Fixed(SIZE_W), justify: .End }) { mut v => v.text("t", if r.up || (r.dir && r.size == 0) { "" } else { size_text(r.size) }, v.style(words(if on { 0xFFFFFF } else { c.plain }, 14.5))) }
+                            if dates { v.row("w", ui.Box { w: .Fixed(WHEN_W), justify: .End }) { mut v => v.text("t", when_text(r.when), v.style(words(side, 14.0))) } }
                         }
                     }
                 }
@@ -348,7 +383,7 @@ priv fn side(s: App, c: Look, mut v: ui.View<Msg>, top: u64, page: u64, room: f3
     let at = free * top.to_f32() / (s.rows.len() - page).to_f32()
     v.col("side", ui.Box { w: .Fixed(8.0), h: .Fixed(room), pad: ui.Insets { left: 5.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
         v.spacer("gap", .Fixed(1.0), .Fixed(at))
-        v.rect("thumb", ui.Box { w: .Fixed(3.0), h: .Fixed(long), style: v.style(ui.Style { bg: .Some(bone(c, if s.sliding { 1.0 } else { 0.5 })) }) })
+        v.rect("thumb", ui.Box { w: .Fixed(3.0), h: .Fixed(long), style: v.style(ui.Style { bg: .Some(ink(if s.sliding { RED } else { c.quiet })) }) })
     }
     v.on_input { move e =>
         let where = std.num.clamp((e.y - long / 2.0) / free, 0.0, 1.0)
@@ -380,18 +415,6 @@ priv fn block(mut g: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, hex:
 
 priv fn dot(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) { g.line(p(x, y), p(x + 0.01, y), pen(r * 2.0, hex)) }
 
-/// A drop of blood with its middle at `x`, `y`.
-priv fn drop(mut g: ui.canvas.Ctx, x: f32, y: f32, r: f32, hex: u32) {
-    dot(mut g, x, y, r, hex)
-    // The point: slices between the two lines that just touch the circle and meet above it.
-    for k in 0..16u64 {
-        let up = (k.to_f32() + 0.5) / 16.0
-        let half = r * 0.8315 * (1.0 - up)
-        let level = y - r * 0.556 - up * r * 1.244
-        g.line(p(x - half, level), p(x + half, level), flat(r * 0.0778 + 0.5, hex))
-    }
-}
-
 /// "3 folders and 12 files, 4.2 MB", for the picked rows or for all of them.
 pub fn tally(s: App) -> str {
     let some = picked_count(s) > 0
@@ -413,17 +436,7 @@ pub fn tally(s: App) -> str {
     if some { "Selected $line" } else { line }
 }
 
-// ------------------------------------------------------------------ the popups, which turn the whole window inside out
-
-priv fn sheet(c: Look, mut v: ui.View<Msg>, wide: f32, high: f32, move away: Msg, body: |mut ui.View<Msg>, Look| -> ()) {
-    let k = flip(c)
-    v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(k.field)) }) }) { mut v =>
-        v.describe_dialog()
-        v.key(.Enter, ui.Mods {}, away)
-        v.key(.Escape, ui.Mods {}, .Escape)
-        body(mut v, k)
-    }
-}
+// ------------------------------------------------------------------ the popups
 
 const JOKES: [str; 11] = [
     "At this point we're basically married.",
@@ -449,91 +462,122 @@ const REFUSALS: [str; 6] = [
 pub fn joke_for(n: u64) -> str { JOKES[n % 11].clone() }
 pub fn refusal(n: u64) -> str { REFUSALS[n % 6].clone() }
 
-priv fn nag(s: App, c: Look, mut v: ui.View<Msg>, wide: f32, high: f32) {
-    sheet(c, mut v, wide, high, .Later) { mut v, k =>
-        let day = "Day ${commas(s.day)}."
-        let size = std.num.clamp((wide - EDGE * 2.0) / std.num.max(ems(day), 1.0), 60.0, 190.0)
-        v.col("name", spot(EDGE, 27.0, 300.0, 20.0)) { mut v => v.text("t", "Your 40-day free trial", v.style(firm(k, 15.0, 1.0))) }
-        let big = std.num.clamp(high * 0.40, 180.0, 380.0)
-        v.col("rawr", spot(wide - EDGE - big, EDGE, big, big * 1.25)) { mut v =>
-            v.canvas("m", ui.Size { w: big, h: big * 1.25 }) { mut g, _ =>
-                let z = big / 104.0
-                // Drops fall from its chin.
-                for d in [(24.0f32, 2300000000u64), (66.0f32, 1700000000u64)] {
-                    g.line(p(d.0 * z, 98.0 * z), p(d.0 * z, 128.0 * z), ui.canvas.StrokeStyle { width: 4.6 * z, ink: ink(RED_DEEP), caps: ui.CAP_ROUND, s1: 0.12, drift: .Slide { period_ns: d.1 } })
-                }
-                monster(mut g, z)
+/// It closes its mouth and looks at you.
+priv fn nag(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
+    v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
+        v.describe_dialog()
+        v.key(.Enter, ui.Mods {}, .Later)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        let r = std.num.clamp(std.num.min(wide * 0.17, high * 0.21), 70.0, 210.0)
+        v.col("stare", spot(wide / 2.0 - r * 2.3, high * 0.06, r * 4.6, r * 2.0 + 8.0)) { mut v =>
+            v.canvas_static("e", ui.Size { w: r * 4.6, h: r * 2.0 + 8.0 }) { mut g =>
+                let (py, lid) = if s.refused { (-0.04f32, 0.04f32) } else { (0.20f32, 0.40f32) }
+                eye(mut g, r + 4.0, r + 4.0, r, 0.0, py, lid)
+                eye(mut g, r * 3.6 - 4.0, r + 4.0, r, 0.0, py, lid)
             }
         }
-        v.col("say", spot(EDGE, high - 300.0 - size * 0.5, wide - EDGE * 2.0, 264.0 + size * 0.5)) { mut v =>
-            v.col("in", ui.Box { w: .Fixed(wide - EDGE * 2.0), h: .Fixed(264.0 + size * 0.5), justify: .End, gap: 0.0 }) { mut v =>
-                v.text("day", day, v.style(firm(k, size, 1.0)))
-                v.spacer("a", .Fixed(1.0), .Fixed(6.0))
-                v.text("joke", if s.refused { refusal(s.joke) } else { joke_for(s.joke) }, v.style(words(k, 25.0, 1.0)))
-                v.spacer("b", .Fixed(1.0), .Fixed(22.0))
+        // Gritted teeth along the bottom.
+        v.col("grit", spot(0.0, high - TEETH + 1.0, wide, TEETH)) { mut v => v.canvas_static("t", ui.Size { w: wide, h: TEETH }) { mut g => teeth(mut g, wide, false, 0) } }
+        let day = "Day ${commas(s.day)}"
+        let size = std.num.clamp(wide * 0.11, 56.0, 130.0)
+        v.col("say", spot(0.0, high - 92.0 - size - 128.0, wide, size + 158.0)) { mut v =>
+            v.col("in", ui.Box { w: .Fixed(wide), h: .Fixed(size + 150.0), align: .Center, justify: .End, gap: 0.0 }) { mut v =>
+                v.text("day", day, v.style(firm(0xFFFFFF, size)))
+                v.text("of", "of your 40-day free trial", v.style(firm(0xFFFFFF, 19.0)))
+                v.spacer("a", .Fixed(1.0), .Fixed(8.0))
+                v.text("joke", if s.refused { refusal(s.joke) } else { joke_for(s.joke) }, v.style(words(PINK, 19.0)))
+                v.spacer("b", .Fixed(1.0), .Fixed(20.0))
                 v.row("choices", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                    press(k, mut v, "later", "Keep not paying", .Later)
-                    link(k, mut v, "Buy a licence", false, .Buy)
+                    press(mut v, "later", "Keep not paying", .Later)
+                    link(mut v, "Buy a licence", false, .Buy)
                 }
             }
         }
     }
 }
 
-priv fn info(s: App, c: Look, mut v: ui.View<Msg>, wide: f32, high: f32) {
+/// A file as a tile: which one, and where it goes.
+pub struct Tile { pub at: u64, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// Fills a box with a tile for each size, biggest first and as near to square as they'll go.
+pub fn tiles(sizes: Vec<u64>, w: f32, h: f32) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    let total: f32 = 0.0
+    for z in sizes { total += z.to_f32() }
+    if total <= 0.0 || w <= 0.0 || h <= 0.0 { return out }
+    let scale = w * h / total
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let wide = w
+    let tall = h
+    let i: u64 = 0
+    while i < sizes.len() {
+        // Takes files into this strip for as long as that makes its tiles squarer.
+        let edge = std.num.max(std.num.min(wide, tall), 0.001)
+        let big = std.num.max(sizes[i].to_f32() * scale, 0.0001)
+        let sum = big
+        let worst = std.num.max(edge * edge / sum, sum / (edge * edge))
+        let n = i + 1
+        while n < sizes.len() {
+            let next = std.num.max(sizes[n].to_f32() * scale, 0.0001)
+            let with = sum + next
+            let odd = std.num.max(edge * edge * big / (with * with), with * with / (edge * edge * next))
+            if odd > worst { break }
+            sum = with
+            worst = odd
+            n += 1
+        }
+        let thick = sum / edge
+        let along: f32 = 0.0
+        let across = wide >= tall
+        for k in i..n {
+            let long = std.num.max(sizes[k].to_f32() * scale, 0.0001) / std.num.max(thick, 0.0001)
+            out.push(if across { Tile { at: k, x: x, y: y + along, w: thick, h: long } } else { Tile { at: k, x: x + along, y: y, w: long, h: thick } })
+            along += long
+        }
+        if across { x += thick; wide = std.num.max(wide - thick, 0.0) } else { y += thick; tall = std.num.max(tall - thick, 0.0) }
+        i = n
+    }
+    out
+}
+
+/// What's taking up the room: every file a tile, and the bigger the file the bigger the tile.
+priv fn info(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     let .Some(o) = s.open else { return }
     let (files, total, saved) = squash(o)
-    sheet(c, mut v, wide, high, .Close) { mut v, k =>
-        v.col("name", spot(EDGE, 27.0, wide - EDGE * 2.0, 20.0)) { mut v => v.text("t", fit(leaf(o.path), 80), v.style(firm(k, 15.0, 1.0))) }
-        // Before and after, to scale.
-        let long = wide - EDGE * 2.0
-        v.canvas_static("scale", ui.Size { w: wide, h: 230.0 }) { mut g =>
-            g.line(p(EDGE, 130.0), p(EDGE + long, 130.0), rule(k, 14.0, 0.30))
-            g.line(p(EDGE, 190.0), p(EDGE + long * std.num.max(1.0 - saved, 0.004), 190.0), rule(k, 14.0, 1.0))
-        }
-        v.row("one", spot(EDGE, 96.0, long, 22.0)) { mut v => v.text("t", "${commas(files)} ${if files == 1 { "file" } else { "files" }}, ${size_text(total)} unpacked", v.style(words(k, 15.5, 1.0))) }
-        v.row("two", spot(EDGE, 156.0, long, 22.0)) { mut v => v.text("t", "${size_text(o.packed)} packed", v.style(words(k, 15.5, 1.0))) }
-        v.col("say", spot(EDGE, high - 330.0, long, 294.0)) { mut v =>
-            v.col("in", ui.Box { w: .Fixed(long), h: .Fixed(294.0), justify: .End, gap: 0.0 }) { mut v =>
-                v.text("n", "${(saved * 100.0).to_u64()}% squashed.", v.style(firm(k, std.num.clamp(long / 8.6, 60.0, 120.0), 1.0)))
-                v.spacer("a", .Fixed(1.0), .Fixed(6.0))
-                v.text("quip", if saved < 0.03 { "Barely squashed. Bold choice." } else if saved < 0.4 { "Some of the life has been squeezed out of it." } else { "Drained. Beautiful work." }, v.style(words(k, 25.0, 1.0)))
-                v.spacer("b", .Fixed(1.0), .Fixed(22.0))
-                v.row("choices", ui.Box { w: .Hug }) { mut v => press(k, mut v, "ok", "Thrilling", .Close) }
+    v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
+        v.describe_dialog()
+        v.key(.Enter, ui.Mods {}, .Close)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.col("big", spot(EDGE - 2.0, 24.0, wide - 260.0, 62.0)) { mut v => v.text("t", "${(saved * 100.0).to_u64()}% squashed.", v.style(firm(0xFFFFFF, 50.0))) }
+        v.col("under", spot(EDGE, 92.0, wide - EDGE * 2.0, 24.0)) { mut v => v.text("t", "${fit(leaf(o.path), 40)}. ${commas(files)} ${if files == 1 { "file" } else { "files" }}, ${size_text(total)} unpacked, ${size_text(o.packed)} packed.", v.style(words(PINK, 17.0))) }
+        v.row("ok", spot(wide - EDGE - 110.0, 34.0, 110.0, 44.0)) { mut v => v.row("in", ui.Box { w: .Fixed(110.0), justify: .End }) { mut v => press(mut v, "close", "Thrilling", .Close) } }
+        // The biggest few dozen, then one tile for the crumbs.
+        let order: Vec<u64> = [i for i in 0..o.items.len() if !o.items[i].dir && o.items[i].size > 0]
+        order.sort_by { a, b => o.items[b].size.cmp(o.items[a].size) }
+        let most: u64 = 40
+        let sizes: Vec<u64> = []
+        let rest: u64 = 0
+        for k in 0..order.len() { if k < most { sizes.push(o.items[order[k]].size) } else { rest += o.items[order[k]].size } }
+        if rest > 0 { sizes.push(rest) }
+        let w = wide - EDGE * 2.0
+        let h = high - 136.0 - EDGE
+        v.stack("map", ui.Box { ..spot(EDGE, 136.0, w, h) }) { mut v =>
+            for t in tiles(sizes, w, h) {
+                if t.w < 3.0 || t.h < 3.0 { continue }
+                let crumb = t.at >= most
+                let name = if crumb { "${commas(order.len() - most)} more" } else { leaf(o.items[order[t.at]].name) }
+                let (back, front) = if crumb { (DRIED, PINK) } else if t.at % 3 == 0 { (BONE, DEEP) } else if t.at % 3 == 1 { (0xFFD3C4u32, DEEP) } else { (0xFFB3A6u32, DRIED) }
+                v.col("tile${t.at}", ui.Box { ..spot(t.x, t.y, t.w - 3.0, t.h - 3.0) }) { mut v =>
+                    v.col("b", ui.Box { w: .Fixed(t.w - 3.0), h: .Fixed(t.h - 3.0), pad: ui.Insets.xy(12.0, 10.0), style: v.style(ui.Style { bg: .Some(ink(back)), radius: std.num.min(7.0, std.num.min(t.w, t.h) / 4.0), clip_children: true }) }) { mut v =>
+                        if t.w > 74.0 && t.h > 34.0 {
+                            let size = std.num.clamp(std.num.min((t.w - 30.0) / std.num.max(ems(name) * 1.2, 1.0), t.h * 0.2), 11.5, 34.0)
+                            v.text("n", fit(name, std.num.max(((t.w - 30.0) / size / 0.64).to_u64(), 4)), v.style(firm(front, size)))
+                            if t.h > 62.0 { v.spacer("s", .Fixed(1.0), .Fill); v.text("z", size_text(sizes[t.at]), v.style(firm(front, 14.0))) }
+                        }
+                    }
+                }
             }
         }
     }
 }
-
-/// A point on the mascot, drawn at `k` times its natural size.
-priv fn at(k: f32, x: f32, y: f32) -> ui.canvas.Pt { p(x * k, y * k) }
-
-/// The mascot: a red monster with an archive in its teeth, `k` times 104 points wide. The icon is drawn
-/// from the same shapes.
-priv fn monster(mut g: ui.canvas.Ctx, k: f32) {
-    g.quad_bezier(at(k, 24.0, 22.0), at(k, 12.0, 14.0), at(k, 16.0, 5.0), pen(9.0 * k, 0xF6E3C4))
-    g.quad_bezier(at(k, 80.0, 22.0), at(k, 92.0, 14.0), at(k, 88.0, 5.0), pen(9.0 * k, 0xF6E3C4))
-    block(mut g, 8.0 * k, 14.0 * k, 88.0 * k, 86.0 * k, 22.0 * k, RED)
-    // Eyes, half shut: it has seen your payment history.
-    for x in [34.0f32, 70.0f32] {
-        dot(mut g, x * k, 36.0 * k, 10.0 * k, 0xFFFFFF)
-        dot(mut g, (x + 1.0) * k, 39.0 * k, 4.6 * k, 0x1F1014)
-        g.line(at(k, x - 11.0, 29.0), at(k, x + 11.0, 29.0), flat(10.0 * k, RED))
-        g.line(at(k, x - 9.5, 34.0), at(k, x + 9.5, 34.0), pen(2.4 * k, RED_DEEP))
-    }
-    // The mouth, a parcel in it, and teeth over the parcel.
-    block(mut g, 18.0 * k, 54.0 * k, 68.0 * k, 36.0 * k, 10.0 * k, 0x4A0A14)
-    block(mut g, 33.0 * k, 57.0 * k, 38.0 * k, 30.0 * k, 3.0 * k, 0xD9A566)
-    g.line(at(k, 52.0, 57.0), at(k, 52.0, 87.0), flat(5.0 * k, 0xA9743A))
-    g.line(at(k, 33.0, 72.0), at(k, 71.0, 72.0), flat(5.0 * k, 0xA9743A))
-    for i in 0..5u64 {
-        let x = 28.0 + i.to_f32() * 12.0
-        g.line(at(k, x, 55.0), at(k, x, 60.5), pen(8.5 * k, 0xFFF8EE))
-        if i < 4 { g.line(at(k, x + 6.0, 89.0), at(k, x + 6.0, 84.5), pen(8.5 * k, 0xFFF8EE)) }
-    }
-    // It's a messy eater.
-    for d in [(24.0f32, 7.0f32), (37.0f32, 4.0f32), (66.0f32, 6.0f32), (80.0f32, 3.0f32)] { g.line(at(k, d.0, 91.0), at(k, d.0, 92.0 + d.1), pen(5.0 * k, DRIED)) }
-    g.line(at(k, 20.0, 52.0), at(k, 84.0, 52.0), pen(5.0 * k, RED))
-    g.line(at(k, 20.0, 91.5), at(k, 84.0, 91.5), pen(4.0 * k, DRIED))
-}
-
