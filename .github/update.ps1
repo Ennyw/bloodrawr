@@ -33,7 +33,7 @@ function Say($what) { "${what}: " + ((Names | ForEach-Object { $_.Current.Name }
 $p = Start-Process ./BloodRawr.exe -PassThru
 Start-Sleep 6; $p.Refresh(); [void][Mouse]::SetForegroundWindow($p.MainWindowHandle)
 [void](Press 'Keep not paying'); Start-Sleep 2; Say 'start'
-if (-not (Press 'Lights o*' 26)) { throw 'no top row' }
+if (-not (Press '*Windows' 22)) { throw 'no top row' }
 Start-Sleep 8; Say 'asked'
 if (-not (Press 'Update')) { throw 'it did not offer an update' }
 for ($i = 0; $i -lt 40 -and (Get-FileHash BloodRawr.exe -ErrorAction SilentlyContinue).Hash -ne $want; $i++) { Start-Sleep 2 }
