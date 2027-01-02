@@ -17,7 +17,7 @@ pub enum Msg {
     Slide { permille: u64, page: u64 }
     Sort { by: Column }
     Find { text: str }
-    Dropped, Step, Stop, Later, Buy, Close, Escape
+    Dropped, Step, Stop, Later, Buy, Close, Escape, Trial
 }
 
 pub enum Sheet { None, Nag, Info }
@@ -479,6 +479,7 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
         .Close => s.sheet = .None
+        .Trial => { s.refused = false; s.joke += 1; s.sheet = .Nag }
         .Escape => if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
     }
     false
@@ -524,6 +525,25 @@ priv fn first_folder() -> str needs { Native } {
     if at_path(d) == 2 { d } else { "" }
 }
 
+/// For taking pictures of the window: `--pose <folder or archive>`, then perhaps `--in` a folder of it, `--pick 1,3`, `--dark`,
+/// `--nag`, `--info` or `--at 64`, which stops a job that far through. True when it was asked to.
+priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
+    let .Some(at) = after(args, "--pose") else { return false }
+    s.sheet = if args.contains("--nag") { .Nag } else { .None }
+    s.dark = args.contains("--dark")
+    if at_path(at) == 2 { go(mut s, at) } else if load(mut s, at, args.contains("--info")) { while step(mut s) { let _ = Native.state(50) } }
+    if after(args, "--in") is .Some(inner) { s.inner = inner; refresh(mut s) }
+    if after(args, "--pick") is .Some(list) {
+        for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
+    }
+    if after(args, "--at") is .Some(n) { s.job = .Check; s.done = (str.parse_u64(n) ?? 50).to_f32() / 100.0; say(mut s, "Draining it...") }
+    true
+}
+priv fn after(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) } }
+    .None
+}
+
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.Clock.Live, ui.WindowHost, ui.desktop.Host.Live, Native } {
         let utc = std.sys.Clock.wall().ns / 1000000000
@@ -533,7 +553,9 @@ pub fn main() -> u8 {
         s.dark = Native.light(2) != 1
         go(mut s, first_folder())
         // Files dropped on the icon, or `Open with`, come back as `.Dropped` once there's a window.
-        let given = "${std.text.join(std.os.args(), "\n")}\n"
+        let args = std.os.args()
+        let posed = pose(mut s, args)
+        let given = if posed { "\n" } else { "${std.text.join(args, "\n")}\n" }
         Native.start(std.bytes.of_str(given), size_of(given))
         let code = ui.app.run("BloodRawr", 1000.0, 700.0, move s, draw) { mut s, move msg, mut cmds =>
             if act(mut s, move msg) { cmds.after(std.time.nanos(60000000u64), .Step) }
