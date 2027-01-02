@@ -1,8 +1,6 @@
 # Presses the update arrow in an older release. Run it by hand after publishing a new one.
 name: update
 on:
-  push:
-    branches: [try-update]
   workflow_dispatch:
     inputs:
       from: { description: The older version, required: true }
@@ -15,4 +13,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
-        run: ./.github/update.ps1 -From "${{ inputs.from || '2.0.0' }}" -To "${{ inputs.to || '2.0.1' }}"
+        run: ./.github/update.ps1 -From "${{ inputs.from }}" -To "${{ inputs.to }}"
