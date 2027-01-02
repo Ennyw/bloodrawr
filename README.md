@@ -14,7 +14,7 @@ Opens RAR, 7z, ZIP and the rest, and makes archives that heal themselves. Free, 
 <p align="center">
 <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/written_in-Blood-A30C1B?labelColor=2b0509" alt="Written in Blood"></a>
 <a href="https://ngmisl.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Awesome-Blood-A30C1B?labelColor=2b0509" alt="Awesome Blood"></a>
-<img src="https://img.shields.io/badge/size-2_MB-A30C1B?labelColor=2b0509" alt="2 MB">
+<img src="https://img.shields.io/badge/size-2.6_MB-A30C1B?labelColor=2b0509" alt="2.6 MB">
 <img src="https://img.shields.io/badge/free_trial-day_eleven_thousand_and_something-A30C1B?labelColor=2b0509" alt="Free trial: day eleven thousand and something">
 <a href="https://github.com/Ennyw/bloodrawr/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/Ennyw/bloodrawr/build.yml?branch=main&label=tests&labelColor=2b0509&color=A30C1B" alt="Tests"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-A30C1B?labelColor=2b0509" alt="MIT licence"></a>
@@ -90,7 +90,7 @@ It searches inside archives, and archives inside those, without extracting any o
 
 | | BloodRawr | WinRAR |
 | --- | --- | --- |
-| Download for Windows | 2.0 MB | [3.7 MB](https://www.rarlab.com/download.htm) |
+| Download for Windows | 2.6 MB | [3.7 MB](https://www.rarlab.com/download.htm) |
 | Price | Free | 40-day trial, then a licence |
 | Open source | Yes | No |
 | On Linux | A proper window | Command line only |
