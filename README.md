@@ -2,6 +2,8 @@
 
 <h1 align="center">BloodRawr</h1>
 
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ru.md">Русский</a></p>
+
 <p align="center"><b>Archives that heal themselves.</b><br>
 Opens RAR, 7z, ZIP and the rest. Makes <code>.rawr</code> files, which repair their own damage. Free, and it has teeth.<br>
 You can delete WinRAR now.</p>
@@ -37,6 +39,10 @@ RAR files belong to WinRAR, and nobody else is allowed to make them. So here's a
 - **Passwords hide everything,** names included.
 - **Nobody's locked in.** It's a 7z underneath. Rename it to `.7z` and 7-Zip opens it.
 - **It's open.** [One page](rawr/FORMAT.md) says how it works, so anyone can support it, and no permission is needed.
+
+**Don't believe it? Press Take a bite.** It chews a hole in a copy of your `.rawr`, heals it, and compares the two byte for byte. Your real one is only read.
+
+![Chomp. About 4% of the copy is gone, and crumbs fly out of a wall of little blocks](docs/bite.png)
 
 | The same 400 MB folder, 5,600 files | Time | Size |
 | --- | --- | --- |

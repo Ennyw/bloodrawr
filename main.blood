@@ -20,6 +20,8 @@ pub enum Msg {
     Dropped, Step, Stop, Later, Buy, Close, Escape, Trial, Menu, Unlock, Update, Seal
     /// Make a `.rawr` of what's picked, and make a ZIP with the password that's been typed.
     Rawr, SealZip
+    /// Bite a hole in a copy of this `.rawr`, to watch it heal.
+    Bite
     Secret { text: str }
 }
 
@@ -27,7 +29,7 @@ pub enum Msg {
 pub struct Outer { pub open: Opened, pub inner: str, pub key: str }
 pub struct Lock { pub path: str, pub wanted: Vec<str> = [], pub poke: bool = false, pub look: bool = false, pub facts: bool = false, pub wrong: bool = false }
 
-pub enum Sheet { None, Nag, Info, Lock, Seal }
+pub enum Sheet { None, Nag, Info, Lock, Seal, Bite }
 
 /// What the engine is busy with.
 pub enum Job {
@@ -39,6 +41,8 @@ pub enum Job {
     Pack { out: str }
     /// A damaged `.rawr` is putting itself back together, as a new file.
     Mend { out: str }
+    /// Biting a copy of one, healing it, and comparing.
+    Bite
 }
 
 /// One line of the list: a folder or file on disk, or in the open archive.
@@ -104,6 +108,10 @@ pub struct App {
     pub key: str = ""
     /// The healed copy of the archive this job is about, when it turned out to be damaged.
     pub healed: str = ""
+    /// The `.rawr` being shown off, where the hole was in it out of 1000, and how many ticks into the show it is.
+    pub snack: str = ""
+    pub hole: u64 = 0
+    pub show: u64 = 0
     /// What's waiting to go into an archive with a password.
     pub sealing: Vec<str> = []
     /// Where a file from inside an archive is being put, to be opened from there.
@@ -452,6 +460,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
         }
         if now == 2 && s.healed == "" && s.lock is .Some(k) && healable(k.path, complaint()) { let path = k.path.clone(); return heal(mut s, path) }
         s.healed = ""
+        if s.sheet is .Bite { s.sheet = .None }
         s.left = []
         forget(mut s)
         s.taste = ""
@@ -480,6 +489,7 @@ pub fn step(mut s: App) -> bool needs { Native } {
         }
         .Check => { keep(mut s); forget(mut s); say(mut s, FINE); s.gulp = 12 }
         .Pack { out } => finished(mut s, "Made ${leaf(out)}", out)
+        .Bite => { forget(mut s); say(mut s, ""); s.hole = Native.skipped().to_u64(); s.show = 1 }
         .Mend { out } => {
             let .Some(k) = s.lock else { return false }
             let wanted = k.wanted.clone()
@@ -596,7 +606,7 @@ priv fn clear(mut s: App) { s.picked = Vec.filled<bool>(s.rows.len(), false) }
 /// Deals with something from the window. True when it should tick again in a moment.
 pub fn on(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } {
     if msg is .Step { s.ticking = false }
-    let more = act(mut s, move msg) || s.gulp > 0 || s.update == 1
+    let more = act(mut s, move msg) || s.gulp > 0 || s.update == 1 || (s.sheet is .Bite && s.show > 0 && s.show < SHOW)
     if !more || s.ticking { return false }
     s.ticking = true
     true
@@ -671,6 +681,32 @@ priv fn seal(mut s: App, paths: Vec<str>) needs { Native } {
     forget(mut s)
     s.sealing = paths.clone()
     s.sheet = .Seal
+}
+
+/// How many ticks the show lasts.
+pub const SHOW: u64 = 74
+
+/// The one `.rawr` that's picked or open, or "".
+pub fn snack_of(s: App) -> str {
+    let path = match s.open { .Some(o) => o.path.clone(), .None => { let all = archives(s); if all.len() == 1 { all[0].clone() } else { "" } } }
+    if lower(path).ends_with(".rawr") { path } else { "" }
+}
+
+/// Bites a hole in a copy of a `.rawr`, and has it heal. It all really happens, in a temporary folder, and then it's acted out slowly enough to see.
+priv fn taste_test(mut s: App) -> bool needs { Native } {
+    if busy(s) { return false }
+    let path = if s.sheet is .Bite { s.snack.clone() } else { snack_of(s) }
+    if path == "" { complain(mut s, "Pick a .rawr first."); return false }
+    forget(mut s)
+    let room = Vec.filled<u8>(4096, 0)
+    let n = Native.scratch(mut room.items.slice_mut(0, 4096), std.ffi.CSize.from_u64(4096))
+    let into = plain(room.view_of()[0..n])
+    if into == "" { complain(mut s, "${boss()} won't give me anywhere to put the copy."); return false }
+    s.snack = path.clone()
+    s.show = 0
+    s.sheet = .Bite
+    let going = start(.Bite, path, free_path(into, "bitten", ".rawr"), [])
+    begin(mut s, going, .Bite, "Taking a bite of a copy...")
 }
 
 /// Makes the archive that was waiting for a password.
@@ -759,11 +795,13 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             if s.update == 1 { hear(mut s) }
             if busy(s) { return step(mut s) }
             if s.gulp > 0 { s.gulp -= 1 }
+            if s.sheet is .Bite && s.show > 0 && s.show < SHOW { s.show += 1 }
         }
         .Stop => if busy(s) { Native.stop(); s.stopping = true; say(mut s, "Stopping...") }
         .Later => s.sheet = .None
         .Buy => { s.refused = true; s.joke += 1 }
         .Close => {
+            if s.sheet is .Bite && busy(s) { Native.stop() }
             if s.sheet is .Lock || s.sheet is .Seal { s.left = []; s.taste = ""; s.sealing = []; forget(mut s); say(mut s, if s.sheet is .Seal { "Stopped. No secrets today, then." } else { "Stopped. Fine, it can keep its secrets." }) }
             s.sheet = .None
         }
@@ -773,6 +811,7 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             if !(s.sheet is .Seal) { return unlock(mut s) }
             return sealed(mut s, ".rawr")
         }
+        .Bite => return taste_test(mut s)
         .SealZip => return s.sheet is .Seal && sealed(mut s, ".zip")
         .Rawr => {
             if busy(s) { return false }
@@ -791,7 +830,7 @@ pub fn act(mut s: App, move msg: Msg) -> bool needs { ui.desktop.Host, Native } 
             say(mut s, if s.menu == 1 { "Right-click any file and I'll be there. To double-click archives, pick me under Open with" } else { "I've packed my things and left Windows" })
         }
         .Trial => { s.refused = false; s.joke += 1; s.sheet = .Nag }
-        .Escape => if s.sheet is .Lock || s.sheet is .Seal { return act(mut s, .Close) } else if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
+        .Escape => if s.sheet is .Lock || s.sheet is .Seal { return act(mut s, .Close) } else if s.sheet is .Bite { return act(mut s, .Close) } else if !(s.sheet is .None) { s.sheet = .None } else if busy(s) { return act(mut s, .Stop) } else if s.find != "" { s.find = ""; arrange(mut s) } else { clear(mut s) }
     }
     false
 }
@@ -859,6 +898,7 @@ priv fn pose(mut s: App, args: Vec<str>) -> bool needs { Native } {
         for n in list.split(",") { let i = str.parse_u64(n) ?? 0; if i < s.picked.len() { s.picked[i] = true; s.cursor = i } }
     }
     if args.contains("--seal") { s.sealing = chosen(s); s.sheet = .Seal }
+    if after(args, "--munch") is .Some(n) { s.snack = at.clone(); s.hole = 610; s.show = str.parse_u64(n) ?? 1; s.sheet = .Bite }
     if args.contains("--lock") { s.lock = .Some(Lock { path: at.clone() }); s.sheet = .Lock }
     if args.contains("--newer") { s.update = 3; s.newest = "2.1" }
     if args.contains("--menu") { s.menu = 0 }

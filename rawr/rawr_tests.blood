@@ -124,3 +124,25 @@ test "it heals what it says it can, and owns up to the rest" {
         }
     }
 }
+
+test "a bite heals, wherever it lands, and leaves nothing behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("bite")?
+        defer { td.close() catch { _ => {} } }
+        for size in [1u64, 70, 900, 6000, 9000, 40000, 300000, 1500000] {
+            let path = td.join("a$size")?
+            let front = mixture(size, size)
+            let back: Vec<u8> = [1, 2, 3, 4, 5, 6, 7]
+            let s = Shape.of(front.len(), back.len(), 5)
+            let whole = front.clone()
+            whole.push_bytes(Vec.filled<u8>(s.gap(), 0))
+            whole.push_bytes(back)
+            std.sys.Fs.write(path, whole)?
+            fill_gap(path, s)?
+            let good = std.sys.Fs.read(path)?
+            let out = td.join("bitten$size")?
+            for k in 0..12u64 { assert bite(path, out, k * 7919 + k)? is .Same { .. } }
+            assert std.sys.Fs.read(path)? == good && !std.sys.Fs.exists(out)? && !std.sys.Fs.exists("$out.healed")?
+        }
+    }
+}

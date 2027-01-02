@@ -152,6 +152,8 @@ pub fn why(err: str) -> str {
     if low == "empty" { return "There's nothing in there. I'm good, not magic." }
     if low == "gone" { return "That file's gone, or its first part is. Awkward." }
     if low == "beyond" { return "It's too far gone, even for me. Sorry for your loss." }
+    if low == "different" { return "It didn't come back the same. That shouldn't happen, so please tell me on GitHub." }
+    if low == "too big" { return "That's too big a mouthful. Try one under 4 GB." }
     if low == "lost" { let n = std.num.parse_u64(err[cut + 1..err.len()]) ?? 0; return "Saved what I could. ${commas(n)} ${if n == 1 { "file was" } else { "files were" }} beyond help." }
     if low == "udf" { return "That ISO's the kind only ${boss()} can read. Double-click it there." }
     if low.contains("no space") { return "Your disk is full. Not my fault." }
@@ -219,12 +221,12 @@ pub fn whole(stem: str) -> str {
     stem[0..end - 5].clone()
 }
 
-pub enum Work { Extract, Test, Pack, List, Mend }
+pub enum Work { Extract, Test, Pack, List, Mend, Bite }
 
 /// Sets the engine going on its own thread. For `Pack`, `path` is the ZIP or `.rawr` to make and `names` what goes in
 /// it. For `Mend`, `into` is the healed copy to make. Otherwise `names` picks entries out of the archive, and none means all of them.
 pub fn start(kind: Work, path: str, into: str, names: Vec<str>) -> bool needs { Native } {
-    let which: u32 = match kind { .Extract => 0, .Test => 1, .Pack => 2, .List => 3, .Mend => 4 }
+    let which: u32 = match kind { .Extract => 0, .Test => 1, .Pack => 2, .List => 3, .Mend => 4, .Bite => 5 }
     let list = std.text.join(names, "\n")
     Native.work(which, std.bytes.of_str(path), size_of(path), std.bytes.of_str(into), size_of(into), std.bytes.of_str(list), size_of(list)) == 1
 }

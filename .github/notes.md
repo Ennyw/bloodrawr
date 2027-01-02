@@ -3,6 +3,7 @@
 Pick some files and press **Rawr this**, or right-click them in Windows.
 
 - **It heals.** Every one carries 5% extra. If part of it gets damaged, BloodRawr rebuilds what's missing when you open it. The damaged one is left alone.
+- **See for yourself.** Press **Take a bite**. It chews a hole in a copy, then heals it in front of you. Yours is never touched.
 - **Quicker to make than a RAR, and smaller.** The same 400 MB folder took 23 seconds and came to 143 MB. RAR took 41 seconds and came to 161 MB. Both had 5% for repairs.
 - **With a password, even the file names are hidden.**
 - **Nobody's locked in.** It's a 7z underneath, so rename it to `.7z` and 7-Zip opens it.

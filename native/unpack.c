@@ -29,7 +29,7 @@ typedef char pc;
 // bzip2 calls this only when it has found a bug in itself.
 void bz_internal_error(int code) { (void)code; abort(); }
 
-enum { EXTRACT = 0, TEST = 1, PACK = 2, LIST = 3, MEND = 4 };
+enum { EXTRACT = 0, TEST = 1, PACK = 2, LIST = 3, MEND = 4, BITE = 5 };
 enum { BUSY = 0, DONE = 1, FAILED = 2, STOPPED = 3 };
 
 static struct {
@@ -988,7 +988,7 @@ static void *work(void *unused)
 #endif
 {
     (void)unused;
-    int ok = job.kind == PACK ? pack_job() : job.kind == MEND ? engine_make("mend", job.path, job.into, "") : read_job();
+    int ok = job.kind == PACK ? pack_job() : job.kind == MEND ? engine_make("mend", job.path, job.into, "") : job.kind == BITE ? engine_make("bite", job.path, job.into, "") : read_job();
     if (!ok && job.kind == EXTRACT && job.made_into) {
         // Goes only when nothing was put in it.
         pc *p = native(job.into);

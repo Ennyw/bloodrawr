@@ -610,6 +610,18 @@ test "a damaged .rawr heals, and the damaged one stays" {
         more = check(mut s)
         run(mut s, more)
         assert s.status == "It was damaged. I've made a healed copy" && !s.trouble
+        // Showing off leaves the real one alone, and nothing lying about.
+        std.sys.Fs.write("$home/show.rawr", good.clone())?
+        go(mut s, home)
+        s.picked[row_of(s, "show.rawr")] = true
+        let before = s.rows.len()
+        more = act(mut s, .Bite)
+        run(mut s, more)
+        assert s.sheet is .Bite && s.show == 1 && !s.trouble && s.hole < 1000
+        while on(mut s, .Step) || s.show < SHOW { s.ticking = false }
+        let _ = act(mut s, .Close)
+        refresh(mut s)
+        assert s.sheet is .None && s.rows.len() == before && std.sys.Fs.read("$home/show.rawr")? == good
         // Far too much gone. What's left still comes out, and it says so.
         let ruin = good.clone()
         for i in 1000..200000u64 { ruin[i] = 0 }

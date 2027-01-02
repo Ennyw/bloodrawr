@@ -69,7 +69,7 @@ priv fn byte_at(s: str, chars: u64) -> u64 {
 priv fn ems(text: str) -> f32 { let n: f32 = 0.0; for c in text.chars() { let u: u32 = c; n += if u > 0x2E80 { 1.0 } else { 0.535 } }; n }
 
 /// Whether the jaws are at work. Only looking inside an archive doesn't count.
-priv fn chewing(s: App) -> bool { s.gulp > 0 || (busy(s) && !(s.job is .Peek { .. })) }
+priv fn chewing(s: App) -> bool { s.gulp > 0 || (busy(s) && !(s.job is .Peek { .. } || s.job is .Bite)) }
 
 pub fn draw(s: App, mut v: ui.View<Msg>) {
     let c = look(s.dark)
@@ -117,6 +117,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             .Info => info(s, mut v, wide, high)
             .Lock => ask(s, mut v, wide, high)
             .Seal => ask(s, mut v, wide, high)
+            .Bite => feast(s, mut v, wide, high)
         }
     }
 }
@@ -315,18 +316,28 @@ priv fn jaw(s: App, mut v: ui.View<Msg>, wide: f32, high: f32, shut: f32) {
             v.field("find", "Sniff out a file", s.find, ui.FieldSpec { w: .Fixed(if least { 130.0 } else { 180.0 }), h: .Fixed(34.0), style: box }) { move t => .Find { text: t } }
             v.button_styled("trial", if least { "Day ${commas(s.day)}" } else { "Day ${commas(s.day)} of 40" }, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(DEEP)), pressed_bg: .Some(ink(DRIED)), ..firm(PINK, 14.0) }), .Trial)
             if busy(s) {}
-            else if s.made != "" { press(mut v, "show", "Show me", .Show) }
+            else if s.made != "" && !lower(s.made).ends_with(".rawr") { press(mut v, "show", "Show me", .Show) }
+            else if s.made != "" { quiet(mut v, "bite", "Take a bite", .Bite); press(mut v, "show", "Show me", .Show) }
             else if n > 0 {
                 let count = if n == 1 { "this" } else if n == 2 { "both" } else { "all ${commas(n)}" }
+                if s.open.is_none() && !least && snack_of(s) != "" { quiet(mut v, "bite", "Take a bite", .Bite) }
                 if s.open.is_some() || !archives(s).is_empty() { press(mut v, "next", "Extract $count", .Extract) } else {
                     v.button_styled("seal", if least { "Lock" } else { "Add a password" }, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(DEEP)), pressed_bg: .Some(ink(DRIED)), ..firm(PINK, 14.0) }), .Seal)
                     press(mut v, "zip", if least { "Zip" } else { "Zip $count" }, .Add)
                     press(mut v, "next", if least { "Rawr" } else { "Rawr $count" }, .Rawr)
                 }
             }
-            else if s.open.is_some() { press(mut v, "next", "Extract it all", .Extract) }
+            else if s.open.is_some() {
+                if snack_of(s) != "" && !least { quiet(mut v, "bite", "Take a bite", .Bite) }
+                press(mut v, "next", "Extract it all", .Extract)
+            }
         }
     }
+}
+
+/// Something to press that isn't the obvious thing.
+priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.button_styled(key, label, v.style(ui.Style { pad: ui.Insets.xy(8.0, 7.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(DEEP)), pressed_bg: .Some(ink(DRIED)), ..firm(PINK, 14.0) }), msg)
 }
 
 /// The address: a folder, or an archive and the folder inside it.
@@ -557,6 +568,88 @@ priv fn ask(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
                 press(mut v, "open", if sealing { "Lock it in a .rawr" } else { "Open up" }, .Unlock)
                 if sealing { press(mut v, "zip", "ZIP will do", .SealZip) }
                 link(mut v, if sealing { "Never mind" } else { "Leave it" }, false, .Close)
+            }
+        }
+    }
+}
+
+// How big the archive is drawn, in blocks. Each is a 312th of it, so a 4% hole is 12 or so.
+const ACROSS: u64 = 26
+const DOWN: u64 = 12
+
+/// Takes a bite out of a copy, and lets it heal. By the time this starts, it has all been done for real.
+priv fn feast(s: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
+    let t = s.show
+    // When the hole appears, when it starts to heal, and when it's whole again.
+    let (bitten, heals, whole) = (10u64, 30u64, 60u64)
+    v.stack("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(high), style: v.style(ui.Style { overlay: true, blocks_input: true, fade_enter: true, bg: .Some(ink(RED)) }) }) { mut v =>
+        v.describe_dialog()
+        // Files can turn up while this is in the way.
+        v.key(.F { n: 12u8 }, ui.Mods {}, .Dropped)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        let name = fit(leaf(s.snack), 40)
+        let (big, under) = if t < bitten { ("Watch this.", "I'm taking a bite out of a copy of $name. Yours is safe.") }
+            else if t < heals { ("Chomp.", "About 4% of the copy is gone.") }
+            else if t < whole { ("Healing.", "It's working out what was there from what's left.") }
+            else { ("Good as new.", "I compared it with yours. Every byte is the same.") }
+        v.col("big", spot(EDGE - 2.0, 22.0, wide - 200.0, 62.0)) { mut v => v.text("t", big, v.style(firm(0xFFFFFF, 50.0))) }
+        v.col("under", spot(EDGE, 90.0, wide - EDGE * 2.0, 24.0)) { mut v => v.text("t", under, v.style(words(PINK, 17.0))) }
+        let r: f32 = 38.0
+        v.col("eyes", spot(wide - EDGE - r * 4.4, 18.0, r * 4.4, r * 2.0 + 8.0)) { mut v =>
+            v.canvas_static("e", ui.Size { w: r * 4.4, h: r * 2.0 + 8.0 }) { mut g =>
+                let lid: f32 = if t >= bitten && t < bitten + 6 { 0.5 } else if t >= whole { 0.36 } else { 0.24 }
+                eye(mut g, r + 4.0, r + 4.0, r, -0.28, 0.34, lid)
+                eye(mut g, r * 3.4 - 4.0, r + 4.0, r, -0.28, 0.34, lid)
+            }
+        }
+        let w = wide - EDGE * 2.0
+        let h = high - 136.0 - 74.0
+        let first = s.hole * ACROSS * DOWN / 1000
+        let lost: u64 = 12
+        let cw = w / ACROSS.to_f32()
+        let ch = h / DOWN.to_f32()
+        let gap = std.num.min(cw, ch) * 0.12
+        // A row at a time, as there's only so much one canvas will hold.
+        for row in 0..DOWN {
+            v.col("row$row", spot(EDGE, 130.0 + row.to_f32() * ch, w, ch)) { mut v =>
+                v.canvas_static("m", ui.Size { w: w, h: ch }) { mut g =>
+                    for i in row * ACROSS..(row + 1) * ACROSS {
+                        let x = (i % ACROSS).to_f32() * cw
+                        let gone = i >= first && i < first + lost
+                        // They come back one after another.
+                        let back = heals + 2 + (if gone { (i - first) * 2 } else { 0 })
+                        if gone && t >= bitten && t < back { block(mut g, x + cw * 0.5 - 2.5, ch * 0.5 - 2.5, 5.0, 5.0, 2.0, DEEP); continue }
+                        let hex = if gone && t >= back && t < whole { 0xFFFFFF } else if (i * 7 + row * 3) % 9 < 2 { 0xFFD3C4u32 } else { BONE }
+                        let extra: f32 = if gone && t >= back && t < back + 3 { gap * 0.8 } else { 0.0 }
+                        block(mut g, x + gap - extra, gap - extra, cw - gap * 2.0 + extra * 2.0, ch - gap * 2.0 + extra * 2.0, std.num.min(cw, ch) * 0.16, hex)
+                    }
+                }
+            }
+        }
+        // Crumbs.
+        if t >= bitten && t < bitten + 14 {
+            v.col("crumbs", spot(EDGE, 130.0, w, h)) { mut v =>
+                v.canvas_static("c", ui.Size { w: w, h: h }) { mut g =>
+                    let u = (t - bitten).to_f32() / 14.0
+                    for k in 0..26u64 {
+                        let home = first + k % lost
+                        let x = (home % ACROSS).to_f32() * cw + cw * 0.5
+                        let y = (home / ACROSS).to_f32() * ch + ch * 0.5
+                        let a = ((k * 37) % 100).to_f32() / 50.0 - 1.0
+                        let b = ((k * 61) % 100).to_f32() / 100.0
+                        let px = x + a * 260.0 * u
+                        let py = y - (40.0 + 190.0 * b) * u * 2.0 + 640.0 * u * u
+                        let z = 7.0 + 10.0 * b
+                        if px > 0.0 && px + z < w && py > 0.0 && py + z < h { block(mut g, px, py, z, z, 2.5, if k % 3 == 0 { 0xFFD3C4u32 } else { BONE }) }
+                    }
+                }
+            }
+        }
+        v.row("foot", spot(EDGE, high - 58.0, w, 40.0)) { mut v =>
+            v.row("in", ui.Box { w: .Fixed(w), h: .Fixed(40.0), align: .Center, gap: 8.0 }) { mut v =>
+                v.text("n", name, v.style(firm(0xFFFFFF, 15.0)))
+                v.spacer("s", .Fill, .Fixed(1.0))
+                if t >= whole { link(mut v, "Bite it again", false, .Bite); press(mut v, "ok", "Impressive", .Close) } else { link(mut v, "Leave it alone", false, .Close) }
             }
         }
     }

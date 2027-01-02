@@ -112,6 +112,16 @@ pub fn engine() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.tas
             let h = try { mend(parts[1], parts[2])? } catch { e => return sorry(if e.kind is .NotFound { "gone" } else { "write" }) }
             match h { .Fine | .Hurt { .. } => all_done(), .Not => sorry("foreign"), .Gone { .. } => sorry("beyond") }
         }
+        "bite" => {
+            let r = try { std.sys.Random.bytes(8)? } catch { _ => return sorry("trouble") }
+            let c = try { bite(parts[1], parts[2], std.bytes.load_u64_le(r, 0) >> 8)? } catch { _ => return sorry("no space") }
+            match c {
+                .Same { from, .. } => { let l: Vec<u8> = ['L']; l.push_u32_le(from.to_u32()); let _ = send(l); all_done() }
+                .Different => sorry("different")
+                .TooBig => sorry("too big")
+                .Not => sorry("damaged")
+            }
+        }
         _ => sorry("trouble")
     }
 }

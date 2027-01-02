@@ -445,3 +445,79 @@ priv fn Field.add(f: Field, mut to: [u8], from: [u8], by: u8) {
     let t: Vec<u8> = [f.mul(b.to_u8(), by) for b in 0..256u64]
     for k in 0..std.num.min(to.len(), from.len()) { to[k] = to[k] ^ t[from[k].to_u64()] }
 }
+
+// ---------------------------------------------------------------- showing off
+
+/// The most that `bite` will make a copy of.
+pub const MOUTHFUL: u64 = 4294967296
+
+@derive(Show)
+pub enum Chewed {
+    /// It came back exactly as it was. The hole started this far in, out of 1000, and was this big.
+    Same { from: u64, size: u64 }
+    Different, TooBig, Not
+}
+
+/// Makes a damaged copy of a good archive at `out`, heals that into another beside it, and compares the two ends of the story byte for byte.
+/// Both copies go again after. The archive itself is only ever read. `where_` is any number, to put the hole somewhere.
+pub fn bite(path: str, out: str, where_: u64) -> Chewed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(s) = find_shape(path)? else { return .Not }
+    if s.front + s.gap() + s.back > MOUTHFUL { return .TooBig }
+    if check_up(path)? != .Fine { return .Not }
+    let healed = "$out.healed"
+    // What gets cleared up after has to be what this made.
+    if std.sys.Fs.exists(out)? || std.sys.Fs.exists(healed)? { fail std.sys.IoError { kind: .Invalid, path: out.clone() } }
+    let result: Option<Chewed> = try { Option.Some(chew(path, out, healed, s, where_)?) } catch { _ => Option.None }
+    let _ = try { std.sys.Fs.remove(out)? }
+    let _ = try { std.sys.Fs.remove(healed)? }
+    match result { .Some(r) => r, .None => fail std.sys.IoError { kind: .Invalid, path: out.clone() } }
+}
+
+priv fn chew(path: str, out: str, healed: str, s: Shape, where_: u64) -> Chewed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let whole = s.front + s.gap() + s.back
+    // A hole as big as a hand can take: 4% of the front, and never more than it has spares for.
+    let fronts = s.fronts()
+    let n = std.num.clamp(fronts * 4 / 100, 1, s.hands() * s.spares)
+    let first = where_ % (fronts - n + 1)
+    let from = first * s.slice
+    let to = std.num.min(from + n * s.slice, s.front)
+    {
+        let src = std.sys.Fs.open(path, .Read)?
+        defer { std.sys.Fs.close_quiet(move src) }
+        let dst = std.sys.Fs.open(out, .ReadWriteCreateNew)?
+        defer { std.sys.Fs.close_quiet(move dst) }
+        let room = std.bytes.Bytes.with_capacity(1 << 20)
+        let at: u64 = 0
+        while at < whole {
+            let want = std.num.min(1u64 << 20, whole - at)
+            read_slice(src, at, want, want, mut room)?
+            write_all_at(dst, at, room.view_of())?
+            at += want
+        }
+        // Every byte of it really is gone.
+        let at = from
+        while at < to {
+            let want = std.num.min(1u64 << 20, to - at)
+            read_slice(src, at, want, want, mut room)?
+            write_all_at(dst, at, [b ^ 0xff for b in room.view_of()])?
+            at += want
+        }
+    }
+    if !(mend(out, healed)? is .Hurt { .. }) { return .Different }
+    let a = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close_quiet(move a) }
+    let b = std.sys.Fs.open(healed, .Read)?
+    defer { std.sys.Fs.close_quiet(move b) }
+    if std.sys.Fs.size(b)? != whole || std.sys.Fs.size(a)? != whole { return .Different }
+    let one = std.bytes.Bytes.with_capacity(1 << 20)
+    let two = std.bytes.Bytes.with_capacity(1 << 20)
+    let at: u64 = 0
+    while at < whole {
+        let want = std.num.min(1u64 << 20, whole - at)
+        read_slice(a, at, want, want, mut one)?
+        read_slice(b, at, want, want, mut two)?
+        if std.bytes.cmp(one.view_of(), two.view_of()) != .Equal { return .Different }
+        at += want
+    }
+    .Same { from: from * 1000 / whole, size: to - from }
+}
