@@ -1,0 +1,78 @@
+# Tests and builds BloodRawr on Windows, and gives it a few real jobs to do.
+name: build
+on:
+  push:
+    branches: [main, the-mouth]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: "0.0.30"
+  BLOOD_CPU: generic
+  LLVM_VERSION: "21.1.8"
+  LLVM_ARCHIVE: clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz
+  LLVM_SHA256: 749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Visual Studio's part
+        shell: pwsh
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($v in 'INCLUDE','LIB','LIBPATH','WindowsSdkDir','WindowsSDKVersion','VCToolsInstallDir') { "$v=$([Environment]::GetEnvironmentVariable($v))" >> $env:GITHUB_ENV }
+      - name: Clang
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o llvm.tar.xz "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$env:LLVM_ARCHIVE"
+          if ((Get-FileHash llvm.tar.xz -Algorithm SHA256).Hash.ToLower() -ne $env:LLVM_SHA256) { throw "LLVM isn't the file it should be" }
+          New-Item -ItemType Directory C:\llvm | Out-Null
+          & "C:\Program Files\Git\usr\bin\tar.exe" -xJf llvm.tar.xz -C /c/llvm --strip-components=1 --force-local
+          if (-not (Test-Path C:\llvm\bin\clang.exe)) { tar.exe -xf llvm.tar.xz -C C:\llvm --strip-components=1 }
+          "C:\llvm\bin" >> $env:GITHUB_PATH; "BLOOD_CC=C:\llvm\bin\clang.exe" >> $env:GITHUB_ENV
+          Remove-Item llvm.tar.xz
+      - name: Blood
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1"
+          ./install.ps1 -Version $env:BLOOD_VERSION
+          Remove-Item install.ps1
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood --version
+      - name: Test and build
+        shell: pwsh
+        run: |
+          blood test; if ($LASTEXITCODE) { exit 1 }
+          blood build bloodrawr.main --release --opt z -o BloodRawr.exe; if ($LASTEXITCODE) { exit 1 }
+      - name: Run it
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist, try, "try\day one" | Out-Null; Get-Item BloodRawr.exe
+          $here = (Resolve-Path try).Path
+          1..5 | ForEach-Object { "file $_" > "try\f$_.txt" }; "mine" > "try\day one\diary.txt"
+          function Job($flag, $files) {
+            $all = $files | ForEach-Object { Start-Process ./BloodRawr.exe -PassThru -ArgumentList $flag, "`"$here\$_`"" }
+            foreach ($p in $all) { if (-not $p.WaitForExit(40000)) { $all | Stop-Process -ErrorAction SilentlyContinue; throw "$flag didn't finish" } }
+          }
+          # The way Explorer does it: one BloodRawr for each file picked, all at once.
+          Job '--zip' @('f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt', 'day one')
+          Get-ChildItem try
+          if (@(Get-ChildItem try -Filter *.zip).Count -ne 1) { throw "should be one ZIP" }
+          Add-Type -A System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead((Get-ChildItem try -Filter *.zip).FullName); $z.Entries.FullName; $n = @($z.Entries | Where-Object Name).Count; $z.Dispose()
+          if ($n -ne 6) { throw "$n files in it, not 6" }
+          Job '--unzip-here' @('Archive.zip')
+          if (-not (Test-Path 'try\f1 (2).txt')) { throw "nothing was unzipped here" }
+          if ((Get-Content 'try\f1.txt') -ne 'file 1') { throw "it touched what was there" }
+          Job '--unzip' @('Archive.zip')
+          if (-not (Test-Path 'try\Archive\day one\diary.txt')) { throw "nothing was unzipped to a folder" }
+          Start-Process -Wait -NoNewWindow ./BloodRawr.exe -ArgumentList '--pose', $here, '--headless-render', 'dist/windows.png', '--frames', '3'
+          if (-not (Test-Path dist/windows.png)) { throw "no picture" }
+          Copy-Item BloodRawr.exe, LICENSE, LICENSES.txt dist
+      - uses: actions/upload-artifact@v4
+        with: { name: BloodRawr-windows, path: dist }
