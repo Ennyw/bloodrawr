@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { BLOCK = 262144, BACK = 32768, MOST = 16, OUT = BLOCK + BLOCK / 1000 + 1024 };
+enum { BLOCK = 262144, BACK = 32768, MOST = 16, ROOM = BLOCK + BLOCK / 1000 + 1024 };
 enum { FREE, FULL, TAKEN, DONE };
 
 #ifdef _WIN32
@@ -47,12 +47,12 @@ static int own_ready, own_level, sharing, failed, finished;
 static void squash(z_stream *z, block *b) {
     b->bad = deflateReset(z) != Z_OK || (b->back && deflateSetDictionary(z, b->in + BACK - b->back, (uInt)b->back) != Z_OK);
     z->next_in = b->in + BACK; z->avail_in = (uInt)b->n;
-    z->next_out = b->out; z->avail_out = OUT;
+    z->next_out = b->out; z->avail_out = ROOM;
     if (!b->bad) {
         int r = deflate(z, b->last ? Z_FINISH : Z_SYNC_FLUSH);
         b->bad = b->last ? r != Z_STREAM_END : r != Z_OK || z->avail_in || !z->avail_out;
     }
-    b->got = OUT - z->avail_out;
+    b->got = ROOM - z->avail_out;
     b->given = 0;
 }
 
@@ -99,7 +99,7 @@ static int gather(void) {
     for (int i = 0; i < slots; i++) {
         block *b = &ring[i];
         if (!b->in) b->in = malloc(BACK + BLOCK);
-        if (!b->out) b->out = malloc(OUT);
+        if (!b->out) b->out = malloc(ROOM);
         if (!b->in || !b->out) return 0;
     }
     quit = 0;
